@@ -142,21 +142,6 @@ fun TonePill(
     }
 }
 
-/**
- * Balance as a pill with both a sign and a word (never colour alone):
- * "Owed +₹120.00" / "Owes −₹80.00" / "Settled".
- */
-@Composable
-fun BalancePill(balance: Double, currencySymbol: String, modifier: Modifier = Modifier) {
-    val tone = MaterialTheme.fs.toneFor(balance)
-    val text = when {
-        balance > 0.005 -> "Owed ${formatCurrency(balance, currencySymbol, signed = true)}"
-        balance < -0.005 -> "Owes ${formatCurrency(balance, currencySymbol)}"
-        else -> "Settled"
-    }
-    TonePill(text, tone, modifier, textStyle = MonoCaption.copy(fontWeight = FontWeight.SemiBold))
-}
-
 /** An amount in the mono figure style. */
 @Composable
 fun MoneyText(

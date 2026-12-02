@@ -120,7 +120,7 @@ PdfExporter         ← Android PdfDocument → cache dir → FileProvider URI
         │       │   │   ├── expense/AddExpenseScreen.kt, AddExpenseViewModel.kt
         │       │   │   └── scan/ScanBillScreen.kt, ScanBillViewModel.kt
         │       │   ├── components/
-        │       │   │   ├── FsKit.kt               # design-system kit: FsCard, HeroCard, SectionLabel, MemberAvatar, CategoryTile, TonePill, BalancePill, MoneyText, pill buttons, FsSegmented, fsFieldColors, MessageBanner, EmptyState, Hairline
+        │       │   │   ├── FsKit.kt               # design-system kit: FsCard, HeroCard, SectionLabel, MemberAvatar, CategoryTile, TonePill, MoneyText, pill buttons, FsSegmented, fsFieldColors, MessageBanner, EmptyState, Hairline
         │       │   │   ├── Charts.kt              # ChartEntry (Double), InteractivePieChart, MemberBalanceChart
         │       │   │   ├── ApiKeyDialog.kt         # ApiKeyForm (verify-before-save key entry) + ApiKeyDialog
         │       │   │   ├── AdjustmentControls.kt  # ProportionalAdjustmentsToggle (switch + info dialog), ProportionalSplitNote
@@ -514,8 +514,8 @@ Split across files in `ui/screens/group/`: `GroupScreen.kt` (shell), `ExpensesTa
 
 **Tab 2 — Members**  
 - Top pills: **Add member** (tonal) and **Link members** (outlined; only with ≥ 2 solo members).
-- Solo member card: 44 dp tonal avatar, name + **You** badge, email, `BalancePill` ("Owed +₹X" / "Owes −₹X" / "Settled"), and a lock icon (in `membersWithExpenses`) or a remove button → "Remove member?".
-- `LinkedAccountCard`: link tile, account name, "Settles as one · N members", rename (`RenameAccountDialog`) and unlink ("Unlink account?") icon buttons, the merged `BalancePill`, and nested member rows without individual balances.
+- Solo member card: 44 dp tonal avatar, name + **You** badge, email, and a lock icon (in `membersWithExpenses`) or a remove button → "Remove member?".
+- `LinkedAccountCard`: link tile, account name, "Settles as one · N members", rename (`RenameAccountDialog`) and unlink ("Unlink account?") icon buttons, and nested member rows. The Members tab shows no balances — those live in the settle-up card and the Balances tab.
 - **Link members** is a `ModalBottomSheet` (`LinkMembersSheet`): account name (auto-fills "A & B" until edited), checkbox rows with avatars, "Link N members".
 - `AddMemberDialog` stays open after each add (lists the members) until **Done**.
 
@@ -686,7 +686,7 @@ Three bundled variable fonts (`res/font`, each weight a `FontVariation` instance
 `Radius`: sm 6 (badges), default 12 (inputs, item rows, icon tiles), md 16 (cards, FABs), lg 20 (hero cards), xl 28 (sheets, dialogs); `ShapeFull` for pills, chips, search, primary buttons. `Space`: 8 dp grid (4 dp micro-step), 16 dp page margin, 24 dp section gap, 88 dp FAB clearance. `Motion`: 150 ms EaseOut for chips / tabs / expanding cards; 250 ms decelerate `CubicBezierEasing(0.2, 0, 0, 1)` with a 60 % scrim for sheets and the speed-dial. Elevation is tonal (surface steps), not shadows.
 
 ### Kit (`ui/components/FsKit.kt`)
-`FsCard` (standard card), `HeroCard` (surfaceContainer, 20 dp), `SectionLabel` (uppercase heading), `MemberAvatar`, `CategoryTile`, `TonePill`, `BalancePill` ("Owed +₹X" / "Owes −₹X" / "Settled"), `MoneyText`, `CountPill`, `PrimaryPillButton` / `TonalPillButton` / `OutlinedPillButton`, `FsSegmented` (M3 single-choice segmented row with TalkBack labels), `fsFieldColors()` (filled tonal fields, outline only when focused), `FieldLabel`, `MessageBanner` (tone banners), `EmptyState`, `Hairline`. Use these instead of styling raw `Box`es.
+`FsCard` (standard card), `HeroCard` (surfaceContainer, 20 dp), `SectionLabel` (uppercase heading), `MemberAvatar`, `CategoryTile`, `TonePill`, `MoneyText`, `CountPill`, `PrimaryPillButton` / `TonalPillButton` / `OutlinedPillButton`, `FsSegmented` (M3 single-choice segmented row with TalkBack labels), `fsFieldColors()` (filled tonal fields, outline only when focused), `FieldLabel`, `MessageBanner` (tone banners), `EmptyState`, `Hairline`. Use these instead of styling raw `Box`es.
 
 ### Category colours (charts, tiles, PDF)
 FOOD #EF5350 · TRAVEL #29B6F6 · UTILITIES #FFCA28 · ENTERTAINMENT #66BB6A · SHOPPING #7E57C2 · HEALTH #EC407A · DRINKS #FF7043 · BEVERAGES #26C6DA · OTHER #78909C. Icons are Material icons (`Category.icon()`); emojis are used only for the user-chosen group badge.
@@ -730,7 +730,7 @@ Deterministic colour from name hash. Returns a value from `avatarPalette`.
 
 11. **Never update a `Member` via `insertMember` (REPLACE).** REPLACE is DELETE + INSERT, and the DELETE cascades to `expense_splits`, silently wiping that member's splits. Use targeted `@Query UPDATE` (e.g. `setAccountId`). (Restore is the one safe use, because it runs on an empty DB.)
 
-12. **Settle-up views use account-merged balances.** `simplifiedDebts`, the GroupScreen "PENDING" stat, the user's own balance (`myBalance`), `mergedBalancesPerGroup` (home), the Members-tab account cards and the PDF balance table all use `mergeBalancesByAccount` output. `calculateBalances` itself stays per member; per-person views (charts, total spend, member badges) use unmerged `balances`.
+12. **Settle-up views use account-merged balances.** `simplifiedDebts`, the GroupScreen "PENDING" stat, the user's own balance (`myBalance`), `mergedBalancesPerGroup` (home) and the PDF balance table all use `mergeBalancesByAccount` output. `calculateBalances` itself stays per member; per-person views (charts, total spend) use unmerged `balances`.
 
 13. **Currency is app-wide.** Read it from `AppSettingsManager.currencyCode` (exposed as `currencySymbol` in each UI state). Do not reintroduce per-group currency display from `Group.currencyCode`.
 

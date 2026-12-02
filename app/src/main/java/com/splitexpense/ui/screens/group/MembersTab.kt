@@ -20,7 +20,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.splitexpense.data.db.entity.Member
 import com.splitexpense.data.db.entity.MemberAccount
-import com.splitexpense.data.model.MemberBalance
 import com.splitexpense.ui.components.*
 import com.splitexpense.ui.theme.*
 
@@ -35,22 +34,14 @@ internal fun MembersTab(
     groupId: String,
     meId: String?,
     members: List<Member>,
-    balances: List<MemberBalance>,
-    accountBalances: List<MemberBalance>,
     accounts: List<MemberAccount>,
     membersWithExpenses: Set<String>,
-    currencySymbol: String,
     onAddMember: () -> Unit,
     onDeleteMember: (Member) -> Unit,
     onLinkMembers: (name: String, memberIds: List<String>) -> Unit,
     onRenameAccount: (MemberAccount, String) -> Unit,
     onUnlinkAccount: (MemberAccount) -> Unit
 ) {
-    val balanceMap = remember(balances) { balances.associateBy { it.memberId } }
-    // memberId → merged account balance (keyed by every member the balance covers)
-    val accountBalanceByMember = remember(accountBalances) {
-        accountBalances.flatMap { b -> b.memberIds.map { it to b } }.toMap()
-    }
     // Same grouping rule as mergeBalancesByAccount: an accountId shared by < 2 members is solo.
     val entries = remember(members, accounts) {
         val accountById = accounts.associateBy { it.id }
@@ -112,9 +103,7 @@ internal fun MembersTab(
                     MemberRow(
                         member          = entry.member,
                         isMe            = entry.member.id == meId,
-                        balance         = balanceMap[entry.member.id]?.netBalance ?: 0.0,
                         hasExpenses     = entry.member.id in membersWithExpenses,
-                        currencySymbol  = currencySymbol,
                         onDeleteRequest = { deletePendingId = entry.member.id },
                         modifier        = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp)
                     )
@@ -123,9 +112,7 @@ internal fun MembersTab(
                     account             = entry.account,
                     meId                = meId,
                     members             = entry.members,
-                    balance             = accountBalanceByMember[entry.members.first().id]?.netBalance ?: 0.0,
                     membersWithExpenses = membersWithExpenses,
-                    currencySymbol      = currencySymbol,
                     onRename            = { renameTargetId = entry.account.id },
                     onUnlink            = { unlinkTargetId = entry.account.id },
                     onDeleteRequest     = { deletePendingId = it.id }
@@ -172,15 +159,13 @@ internal fun MembersTab(
     }
 }
 
-/** Linked members who settle up as one party: header with combined balance, then each member. */
+/** Linked members who settle up as one party: header, then each member. */
 @Composable
 private fun LinkedAccountCard(
     account: MemberAccount,
     meId: String?,
     members: List<Member>,
-    balance: Double,
     membersWithExpenses: Set<String>,
-    currencySymbol: String,
     onRename: () -> Unit,
     onUnlink: () -> Unit,
     onDeleteRequest: (Member) -> Unit
@@ -202,7 +187,6 @@ private fun LinkedAccountCard(
                 IconButton(onClick = onRename) { Icon(Icons.Outlined.Edit, contentDescription = "Rename ${account.name}") }
                 IconButton(onClick = onUnlink) { Icon(Icons.Outlined.LinkOff, contentDescription = "Unlink ${account.name}") }
             }
-            BalancePill(balance, currencySymbol, Modifier.padding(start = 56.dp))
             Column(
                 Modifier.fillMaxWidth().padding(end = 8.dp).clip(ShapeDefault).background(MaterialTheme.colorScheme.surfaceContainerLow),
             ) {
@@ -211,13 +195,8 @@ private fun LinkedAccountCard(
                     MemberRow(
                         member          = member,
                         isMe            = member.id == meId,
-                        balance         = 0.0,
                         hasExpenses     = member.id in membersWithExpenses,
-                        currencySymbol  = currencySymbol,
                         onDeleteRequest = { onDeleteRequest(member) },
-                        // Individual nets are misleading inside an account: settlements are recorded
-                        // against the representative member only. The header shows the true total.
-                        showBalance     = false,
                         avatarSize      = 32.dp,
                         modifier        = Modifier.padding(start = 12.dp, top = 4.dp, bottom = 4.dp)
                     )
@@ -231,12 +210,9 @@ private fun LinkedAccountCard(
 private fun MemberRow(
     member: Member,
     isMe: Boolean,
-    balance: Double,
     hasExpenses: Boolean,
-    currencySymbol: String,
     onDeleteRequest: () -> Unit,
     modifier: Modifier = Modifier,
-    showBalance: Boolean = true,
     avatarSize: androidx.compose.ui.unit.Dp = 44.dp,
 ) {
     Row(
@@ -255,7 +231,6 @@ private fun MemberRow(
                 Text(member.email, style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (showBalance) BalancePill(balance, currencySymbol)
         }
         // Members on any expense, split or settlement can't be removed.
         if (hasExpenses) {
