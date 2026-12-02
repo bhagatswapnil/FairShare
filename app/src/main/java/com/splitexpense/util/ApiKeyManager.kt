@@ -16,8 +16,6 @@ class ApiKeyManager(context: Context) {
         prefs.edit().putString(KEY_GEMINI, key.trim()).apply()
     }
 
-    fun hasKey(): Boolean = getKey().isNotBlank()
-
     companion object {
         private const val KEY_GEMINI = "gemini_api_key"
     }

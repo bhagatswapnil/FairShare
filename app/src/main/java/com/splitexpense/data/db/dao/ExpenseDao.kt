@@ -21,9 +21,6 @@ interface ExpenseDao {
     @Delete
     suspend fun deleteExpense(expense: Expense)
 
-    @Query("SELECT COALESCE(SUM(amount), 0.0) FROM expenses WHERE groupId = :groupId")
-    fun getTotalForGroup(groupId: String): Flow<Double>
-
     @Query("SELECT groupId, COALESCE(SUM(amount), 0.0) AS total FROM expenses GROUP BY groupId")
     fun getGroupExpenseTotals(): Flow<List<GroupExpenseTotal>>
 

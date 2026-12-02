@@ -1,5 +1,9 @@
 package com.splitexpense.util
 
+import com.splitexpense.data.model.ExpenseMoneyRow
+import com.splitexpense.data.model.MoneyRow
+import com.splitexpense.data.model.computeMoneyFixes
+import com.splitexpense.data.model.legacyItemShares
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
@@ -72,19 +76,47 @@ class BackupManager(private val context: Context, private val db: AppDatabase) {
 
         val root    = JSONObject(json)
         val version = root.optInt("version", -1)
-        require(version == BACKUP_VERSION) {
-            "Unsupported backup version $version (expected $BACKUP_VERSION)."
+        require(version in 1..BACKUP_VERSION) {
+            "Unsupported backup version $version (this app reads versions 1–$BACKUP_VERSION)."
         }
 
         // Parse everything before touching the DB — error here = no data loss.
-        val groups      = parseGroups(root.getJSONArray("groups"))
-        val members     = parseMembers(root.getJSONArray("members"))
-        val expenses    = parseExpenses(root.getJSONArray("expenses"))
-        val splits      = parseSplits(root.getJSONArray("expenseSplits"))
-        val settlements = parseSettlements(root.getJSONArray("settlements"))
-        val items       = parseItems(root.optJSONArray("expenseItems") ?: JSONArray())
+        val groups         = parseGroups(root.getJSONArray("groups"))
+        val members        = parseMembers(root.getJSONArray("members"))
+        val rawExpenses    = parseExpenses(root.getJSONArray("expenses"))
+        val rawSplits      = parseSplits(root.getJSONArray("expenseSplits"))
+        val rawSettlements = parseSettlements(root.getJSONArray("settlements"))
+        val parsedItems    = parseItems(root.optJSONArray("expenseItems") ?: JSONArray())
+        val rawItems       = parsedItems.map { it.first }
+
+        // Backups made before amounts were kept in exact cents carry the same rounding drift that
+        // MIGRATION_8_9 repairs in the live DB — repair it here too so a restore can't bring it back.
+        val fixes = computeMoneyFixes(
+            expenses    = rawExpenses.map { ExpenseMoneyRow(it.id, it.amount, it.isItemised) },
+            splits      = rawSplits.map { MoneyRow(it.id, it.expenseId, it.amount) },
+            items       = rawItems.map { MoneyRow(it.id, it.expenseId, it.amount) },
+            settlements = rawSettlements.map { MoneyRow(it.id, it.groupId, it.amount) }
+        )
+        val expenses    = rawExpenses.map { e -> fixes.expenses[e.id]?.let { e.copy(amount = it) } ?: e }
+        val splits      = rawSplits.map { sp -> fixes.splits[sp.id]?.let { sp.copy(amount = it) } ?: sp }
+        val settlements = rawSettlements.map { st -> fixes.settlements[st.id]?.let { st.copy(amount = it) } ?: st }
+        val items       = rawItems.map { i -> fixes.items[i.id]?.let { i.copy(amount = it) } ?: i }
         // Absent in pre-v7 backups → every member restores as solo.
         val accounts    = parseAccounts(root.optJSONArray("memberAccounts") ?: JSONArray())
+        // Version 2 lists item shares; version 1 kept them as JSON inside each item — convert those
+        // the same way MIGRATION_9_10 does. Rows pointing at missing items/members are dropped (FKs).
+        val memberIdsByGroup = members.groupBy { it.groupId }.mapValues { (_, ms) -> ms.sortedBy { it.name }.map { it.id } }
+        val groupOfExpense   = expenses.associate { it.id to it.groupId }
+        val shares = (root.optJSONArray("expenseItemShares")?.let(::parseShares)
+            ?: parsedItems.flatMap { (item, legacyJson) ->
+                val groupMembers = memberIdsByGroup[groupOfExpense[item.expenseId]].orEmpty()
+                legacyItemShares(item.splitMode, legacyJson ?: "[]", groupMembers)
+                    .map { (memberId, w) -> ExpenseItemShare(item.id, memberId, w) }
+            }).let { all ->
+                val itemIds = items.map { it.id }.toSet()
+                val memberIds = members.map { it.id }.toSet()
+                all.filter { it.itemId in itemIds && it.memberId in memberIds }
+            }
 
         db.withTransaction {
             db.groupDao().deleteAllGroups()          // CASCADE wipes everything
@@ -94,6 +126,7 @@ class BackupManager(private val context: Context, private val db: AppDatabase) {
             db.expenseSplitDao().insertSplits(splits)
             settlements.forEach { db.settlementDao().insertSettlement(it) }
             db.expenseItemDao().insertItems(items)
+            db.expenseItemShareDao().insertShares(shares)
             accounts.forEach    { db.memberAccountDao().insertAccount(it) }
         }
     }
@@ -107,6 +140,7 @@ class BackupManager(private val context: Context, private val db: AppDatabase) {
         val splits      = db.expenseSplitDao().getAllSplitsOnce()
         val settlements = db.settlementDao().getAllSettlementsOnce()
         val items       = db.expenseItemDao().getAllItemsOnce()
+        val itemShares  = db.expenseItemShareDao().getAllSharesOnce()
         val accounts    = db.memberAccountDao().getAllAccountsOnce()
 
         return JSONObject().apply {
@@ -174,8 +208,15 @@ class BackupManager(private val context: Context, private val db: AppDatabase) {
                     arr.put(JSONObject().apply {
                         put("id", i.id); put("expenseId", i.expenseId)
                         put("name", i.name); put("amount", i.amount)
-                        put("assignedMemberIds", i.assignedMemberIds)
                         put("splitMode", i.splitMode)
+                        put("isAdjustment", i.isAdjustment)
+                    })
+                }
+            })
+            put("expenseItemShares", JSONArray().also { arr ->
+                itemShares.forEach { sh ->
+                    arr.put(JSONObject().apply {
+                        put("itemId", sh.itemId); put("memberId", sh.memberId); put("weight", sh.weight)
                     })
                 }
             })
@@ -346,23 +387,32 @@ class BackupManager(private val context: Context, private val db: AppDatabase) {
         }
     }
 
-    private fun parseItems(arr: JSONArray): List<ExpenseItem> = buildList {
+    /** Items, each with its version-1 assignment JSON (null in version-2 backups). */
+    private fun parseItems(arr: JSONArray): List<Pair<ExpenseItem, String?>> = buildList {
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
             add(ExpenseItem(
-                id                = o.getString("id"),
-                expenseId         = o.getString("expenseId"),
-                name              = o.getString("name"),
-                amount            = o.getDouble("amount"),
-                assignedMemberIds = o.optString("assignedMemberIds", "[]"),
+                id           = o.getString("id"),
+                expenseId    = o.getString("expenseId"),
+                name         = o.getString("name"),
+                amount       = o.getDouble("amount"),
                 // Absent in older backups — those predate PERCENTAGE/QUANTITY items.
-                splitMode         = o.optString("splitMode", "EQUAL")
-            ))
+                splitMode    = o.optString("splitMode", "EQUAL"),
+                isAdjustment = o.optBoolean("isAdjustment", false)
+            ) to (if (o.has("assignedMemberIds")) o.getString("assignedMemberIds") else null))
+        }
+    }
+
+    private fun parseShares(arr: JSONArray): List<ExpenseItemShare> = buildList {
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            add(ExpenseItemShare(o.getString("itemId"), o.getString("memberId"), o.getDouble("weight")))
         }
     }
 
     companion object {
-        const val BACKUP_VERSION  = 1
+        /** 2: item shares in `expenseItemShares` (v10 DB). 1: shares as JSON in each item — still restorable. */
+        const val BACKUP_VERSION  = 2
         const val JSON_ENTRY_NAME = "fairshare_backup.json"
     }
 }

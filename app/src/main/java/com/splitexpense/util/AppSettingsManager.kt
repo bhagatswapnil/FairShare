@@ -31,7 +31,21 @@ class AppSettingsManager(context: Context) {
         _currencyCode.value = code
     }
 
+    /**
+     * The user's own name, matched (case-insensitively) to a member in each group — that member is
+     * "you" (see [com.splitexpense.data.model.findMe]). Blank = not set: no personal views.
+     */
+    private val _myName = MutableStateFlow(prefs.getString(KEY_MY_NAME, "") ?: "")
+    val myName: StateFlow<String> = _myName.asStateFlow()
+
+    fun setMyName(name: String) {
+        val trimmed = name.trim()
+        prefs.edit().putString(KEY_MY_NAME, trimmed).apply()
+        _myName.value = trimmed
+    }
+
     companion object {
+        private const val KEY_MY_NAME = "my_name"
         private const val KEY_CURRENCY = "app_currency_code"
         private const val DEFAULT_CURRENCY = "INR"
     }

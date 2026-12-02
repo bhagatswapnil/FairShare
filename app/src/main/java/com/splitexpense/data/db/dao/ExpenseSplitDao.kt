@@ -7,9 +7,6 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface ExpenseSplitDao {
     @Query("SELECT * FROM expense_splits WHERE expenseId = :expenseId")
-    fun getSplitsForExpense(expenseId: String): Flow<List<ExpenseSplit>>
-
-    @Query("SELECT * FROM expense_splits WHERE expenseId = :expenseId")
     suspend fun getSplitsForExpenseOnce(expenseId: String): List<ExpenseSplit>
 
     @Query("""

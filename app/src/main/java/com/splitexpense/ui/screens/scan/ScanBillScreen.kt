@@ -2,6 +2,7 @@
 
 package com.splitexpense.ui.screens.scan
 
+import com.splitexpense.ui.screens.ItemFormState
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,9 +19,24 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.*
+import com.splitexpense.ui.components.CategoryGrid
+import com.splitexpense.ui.components.PaidBySelector
+import com.splitexpense.ui.components.BillItemRow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.material3.minimumInteractiveComponentSize
+import com.splitexpense.ui.components.TapTarget
+import com.splitexpense.ui.components.MinTouchTarget
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,12 +52,18 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.splitexpense.data.db.entity.Category
 import com.splitexpense.data.db.entity.ItemSplitMode
 import com.splitexpense.data.db.entity.Member
-import com.splitexpense.ui.components.ApiKeyDialog
+import com.splitexpense.ui.components.ApiKeyForm
 import com.splitexpense.ui.screens.home.darkFieldColors
+import com.splitexpense.ui.components.AdjustmentCheckbox
+import com.splitexpense.ui.components.ExpenseDateField
+import com.splitexpense.ui.components.ProportionalAdjustmentsToggle
+import com.splitexpense.ui.components.ProportionalSplitNote
 import com.splitexpense.ui.theme.*
 import com.splitexpense.util.color
 import com.splitexpense.util.displayName
 import com.splitexpense.util.formatCurrency
+import com.splitexpense.data.model.parseAmount
+import com.splitexpense.data.model.sanitizeDecimalInput
 import com.splitexpense.util.icon
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -58,12 +80,30 @@ fun ScanBillScreen(
 
     LaunchedEffect(state.saved) { if (state.saved) onBack() }
 
-    // API key dialog — triggered when user tries to scan without a key set
-    if (state.showApiKeyDialog) {
-        ApiKeyDialog(
-            currentKey = "",
-            onSave     = viewModel::saveApiKey,
-            onDismiss  = viewModel::dismissApiKeyDialog
+    // In REVIEW, back (system gesture or app-bar arrow) would throw away the parsed bill and every
+    // assignment the user made — confirm first. Other phases just leave.
+    var showDiscardDialog by rememberSaveable { mutableStateOf(false) }
+    val requestBack: () -> Unit = {
+        if (state.phase == ScanPhase.REVIEW) showDiscardDialog = true else onBack()
+    }
+    BackHandler(enabled = state.phase == ScanPhase.REVIEW) { showDiscardDialog = true }
+
+    if (showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest  = { showDiscardDialog = false },
+            containerColor    = Surface2,
+            titleContentColor = Text1,
+            textContentColor  = Text2,
+            title = { Text("Discard this bill?") },
+            text  = { Text("The scanned items and everyone's assignments will be lost.") },
+            confirmButton = {
+                TextButton(onClick = { showDiscardDialog = false; viewModel.resetToCapture() }) {
+                    Text("Discard", color = NeonRed, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardDialog = false }) { Text("Keep editing", color = Text2) }
+            }
         )
     }
 
@@ -105,15 +145,16 @@ fun ScanBillScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .background(Surface3, RoundedCornerShape(10.dp))
-                        .border(1.dp, Border, RoundedCornerShape(10.dp))
-                        .clickable(onClick = if (state.phase == ScanPhase.REVIEW) viewModel::resetToCapture else onBack),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Filled.ArrowBack, contentDescription = "Back", tint = Text2, modifier = Modifier.size(18.dp))
+                TapTarget(onClick = requestBack) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .background(Surface3, RoundedCornerShape(10.dp))
+                            .border(1.dp, Border, RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Text2, modifier = Modifier.size(20.dp))
+                    }
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
@@ -126,7 +167,7 @@ fun ScanBillScreen(
                     )
                     Text(
                         when (state.phase) {
-                            ScanPhase.CAPTURE    -> "AI-POWERED RECEIPT SCANNER"
+                            ScanPhase.CAPTURE    -> if (state.hasApiKey) "AI-POWERED RECEIPT SCANNER" else "ONE-TIME SETUP"
                             ScanPhase.PROCESSING -> "READING YOUR BILL"
                             ScanPhase.REVIEW     -> "ASSIGN ITEMS TO MEMBERS"
                         },
@@ -138,7 +179,10 @@ fun ScanBillScreen(
 
             // ── Content by phase ─────────────────────────────────────────────
             when (state.phase) {
-                ScanPhase.CAPTURE    -> CapturePhase(
+                ScanPhase.CAPTURE    -> if (!state.hasApiKey) ApiKeySetupPhase(
+                    error   = state.error,
+                    onSaved = viewModel::saveApiKey
+                ) else CapturePhase(
                     error             = state.error,
                     cameraReady       = cameraUri != null,
                     onTakePhoto       = { cameraPermission.launch(android.Manifest.permission.CAMERA) },
@@ -150,12 +194,15 @@ fun ScanBillScreen(
                     onDescriptionChange   = viewModel::onDescriptionChange,
                     onCategoryChange      = viewModel::onCategoryChange,
                     onPaidByChange        = viewModel::onPaidByChange,
+                    onDateChange          = viewModel::onDateChange,
                     onItemNameChange      = viewModel::onItemNameChange,
                     onItemAmountChange    = viewModel::onItemAmountChange,
                     onToggleMember        = viewModel::onToggleMember,
                     onSplitModeChange     = viewModel::onItemSplitModeChange,
                     onWeightChange        = viewModel::onItemWeightChange,
                     onDiscountToggle      = viewModel::onItemDiscountToggle,
+                    onAdjustmentToggle    = viewModel::onItemAdjustmentToggle,
+                    onProportionalToggle  = viewModel::onToggleProportionalAdjustments,
                     onAddItem             = viewModel::addItem,
                     onRemoveItem          = viewModel::removeItem,
                     onSave                = viewModel::saveExpense
@@ -207,7 +254,8 @@ private fun CapturePhase(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(if (cameraReady) Text1 else Surface3, RoundedCornerShape(14.dp))
-                .clickable(enabled = cameraReady, onClick = onTakePhoto)
+                .clip(RoundedCornerShape(14.dp))
+                .clickable(enabled = cameraReady, role = Role.Button, onClick = onTakePhoto)
                 .padding(16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
@@ -227,7 +275,8 @@ private fun CapturePhase(
                 .fillMaxWidth()
                 .background(Surface2, RoundedCornerShape(14.dp))
                 .border(1.dp, BorderHi, RoundedCornerShape(14.dp))
-                .clickable(onClick = onPickGallery)
+                .clip(RoundedCornerShape(14.dp))
+                .clickable(role = Role.Button, onClick = onPickGallery)
                 .padding(16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
@@ -261,6 +310,39 @@ private fun CapturePhase(
     }
 }
 
+// ── API key setup (shown instead of the capture buttons until a key is saved) ─
+
+@Composable
+private fun ApiKeySetupPhase(error: String?, onSaved: (String) -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .imePadding()
+            .padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(64.dp)
+                .background(Surface2, RoundedCornerShape(18.dp))
+                .border(1.dp, Border, RoundedCornerShape(18.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Filled.Key, contentDescription = null, tint = NeonGreen, modifier = Modifier.size(30.dp))
+        }
+        Text("Set up bill scanning", style = MaterialTheme.typography.titleLarge,
+            color = Text1, fontWeight = FontWeight.Bold)
+        Text(
+            "Scanning reads your receipts with Google's Gemini AI. It's free, but each person needs " +
+                "their own key — a one-time step that takes about a minute.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = Text2
+        )
+        ApiKeyForm(initialKey = "", onSaved = onSaved, externalError = error)
+    }
+}
+
 // ── Processing phase ──────────────────────────────────────────────────────────
 
 @Composable
@@ -286,18 +368,23 @@ private fun ReviewPhase(
     onDescriptionChange: (String) -> Unit,
     onCategoryChange: (Category) -> Unit,
     onPaidByChange: (String) -> Unit,
+    onDateChange: (Long) -> Unit,
     onItemNameChange: (Int, String) -> Unit,
     onItemAmountChange: (Int, String) -> Unit,
     onToggleMember: (Int, String) -> Unit,
     onSplitModeChange: (Int, ItemSplitMode) -> Unit,
     onWeightChange: (Int, String, String) -> Unit,
     onDiscountToggle: (Int) -> Unit,
+    onAdjustmentToggle: (Int) -> Unit,
+    onProportionalToggle: () -> Unit,
     onAddItem: () -> Unit,
     onRemoveItem: (Int) -> Unit,
     onSave: () -> Unit
 ) {
     val allMemberIds = remember(state.members) { state.members.map { it.id } }
-    val memberTotals = remember(state.items, allMemberIds) { state.memberTotals(allMemberIds) }
+    val memberTotals = remember(state.items, state.splitAdjustmentsProportionally, allMemberIds) {
+        state.memberTotals(allMemberIds)
+    }
 
     Column(
         modifier = Modifier
@@ -323,9 +410,18 @@ private fun ReviewPhase(
         // Paid by
         SectionLabel("PAID BY")
         PaidBySelector(members = state.members, selectedId = state.paidById, onSelect = onPaidByChange)
+        ExpenseDateField(date = state.date, onDateChange = onDateChange)
 
         // Items
         SectionLabel("BILL ITEMS  ·  ${state.items.size} items  ·  ${formatCurrency(state.total, state.currencySymbol)}")
+
+        if (state.items.isNotEmpty()) {
+            ProportionalAdjustmentsToggle(
+                checked         = state.splitAdjustmentsProportionally,
+                adjustmentCount = state.items.count { it.isAdjustment },
+                onToggle        = onProportionalToggle
+            )
+        }
 
         state.items.forEachIndexed { index, item ->
             BillItemRow(
@@ -339,6 +435,8 @@ private fun ReviewPhase(
                 onSplitModeChange = { onSplitModeChange(index, it) },
                 onWeightChange    = { memberId, v -> onWeightChange(index, memberId, v) },
                 onDiscountToggle  = { onDiscountToggle(index) },
+                proportionalMode  = state.splitAdjustmentsProportionally,
+                onAdjustmentToggle = { onAdjustmentToggle(index) },
                 onRemove          = { onRemoveItem(index) }
             )
         }
@@ -349,7 +447,9 @@ private fun ReviewPhase(
                 .fillMaxWidth()
                 .background(Surface2, RoundedCornerShape(10.dp))
                 .border(1.dp, BorderHi, RoundedCornerShape(10.dp))
-                .clickable(onClick = onAddItem)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(role = Role.Button, onClick = onAddItem)
+                .heightIn(min = MinTouchTarget)
                 .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
@@ -358,6 +458,16 @@ private fun ReviewPhase(
             Spacer(Modifier.width(6.dp))
             Text("Add Item", color = NeonGreen, style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold)
+        }
+
+        // Items-vs-receipt-total check (advisory — doesn't block save)
+        state.receiptTotal?.let { printed ->
+            ReceiptTotalCheck(
+                itemsTotal     = state.total,
+                receiptTotal   = printed,
+                mismatch       = state.totalMismatch,
+                currencySymbol = state.currencySymbol
+            )
         }
 
         // Summary
@@ -431,9 +541,10 @@ private fun ReviewPhase(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(50.dp)
-                .background(if (!state.isSaving) Text1 else Surface3, RoundedCornerShape(12.dp))
-                .clickable(enabled = !state.isSaving, onClick = onSave),
+                .heightIn(min = 52.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (!state.isSaving) Text1 else Surface3)
+                .clickable(enabled = !state.isSaving, role = Role.Button, onClick = onSave),
             contentAlignment = Alignment.Center
         ) {
             if (state.isSaving) {
@@ -455,238 +566,54 @@ private fun ReviewPhase(
 
 // ── Bill item row ─────────────────────────────────────────────────────────────
 
-@OptIn(ExperimentalLayoutApi::class)
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
 @Composable
-private fun BillItemRow(
-    item: BillItemState,
-    index: Int,
-    members: List<Member>,
-    currencySymbol: String,
-    onNameChange: (String) -> Unit,
-    onAmountChange: (String) -> Unit,
-    onToggleMember: (String) -> Unit,
-    onSplitModeChange: (ItemSplitMode) -> Unit,
-    onWeightChange: (memberId: String, value: String) -> Unit,
-    onDiscountToggle: () -> Unit,
-    onRemove: () -> Unit
+private fun ReceiptTotalCheck(
+    itemsTotal: Double,
+    receiptTotal: Double,
+    mismatch: Double?,
+    currencySymbol: String
 ) {
-    val amtColor = if (item.isDiscount) NeonRed else Text1
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Surface2, RoundedCornerShape(12.dp))
-            .border(1.dp, if (item.isDiscount) NeonRed.copy(alpha = 0.35f) else Border, RoundedCornerShape(12.dp))
+    if (mismatch == null) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(Icons.Filled.CheckCircle, contentDescription = null,
+                tint = NeonGreen, modifier = Modifier.size(14.dp))
+            Text("Items match the receipt total ${formatCurrency(receiptTotal, currencySymbol)}",
+                style = MaterialTheme.typography.labelMedium, color = NeonGreen)
+        }
+        return
+    }
+    val diff = formatCurrency(Math.abs(mismatch), currencySymbol)
+    Row(
+        modifier = Modifier.fillMaxWidth()
+            .background(AmberDim, RoundedCornerShape(8.dp))
+            .border(1.dp, AmberAccent.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
             .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Name + Amount + Discount toggle + Remove
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("${index + 1}.", color = Text3,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.width(20.dp))
-            OutlinedTextField(
-                value = item.name,
-                onValueChange = onNameChange,
-                placeholder = { Text("Item name", color = Text3) },
-                singleLine = true,
-                colors = darkFieldColors(),
-                modifier = Modifier.weight(1f),
-                textStyle = MaterialTheme.typography.bodySmall.copy(color = Text1)
+        Icon(Icons.Filled.Warning, contentDescription = null,
+            tint = AmberAccent, modifier = Modifier.size(16.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                "Items add up to ${formatCurrency(itemsTotal, currencySymbol)}, but the receipt total is " +
+                    "${formatCurrency(receiptTotal, currencySymbol)} ($diff ${if (mismatch > 0) "over" else "short"}).",
+                style = MaterialTheme.typography.bodySmall, color = AmberAccent
             )
-            OutlinedTextField(
-                value = item.amount,
-                onValueChange = { v ->
-                    if (v.isEmpty() || v.matches(Regex("^\\d*\\.?\\d{0,2}$"))) onAmountChange(v)
-                },
-                placeholder = { Text("0.00", color = Text3, style = MaterialTheme.typography.bodySmall) },
-                prefix = { Text(if (item.isDiscount) "-$currencySymbol" else currencySymbol, color = amtColor, style = MaterialTheme.typography.bodySmall) },
-                suffix = if (item.splitMode == ItemSplitMode.QUANTITY) {
-                    { Text("/unit", color = Text3, style = MaterialTheme.typography.labelSmall) }
-                } else null,
-                singleLine = true,
-                colors = darkFieldColors(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                modifier = Modifier.width(110.dp),
-                textStyle = MaterialTheme.typography.bodySmall.copy(color = amtColor)
+            Text(
+                if (mismatch < 0) "An item, tax or charge may be missing or misread — check against the bill."
+                else "A discount may be missing, or an amount was misread — check against the bill.",
+                style = MaterialTheme.typography.labelMedium, color = Text2
             )
-            // Discount toggle (-/+)
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .background(if (item.isDiscount) NeonRedDim else Surface3, RoundedCornerShape(8.dp))
-                    .border(1.dp, if (item.isDiscount) NeonRed.copy(alpha = 0.4f) else Border, RoundedCornerShape(8.dp))
-                    .clickable(onClick = onDiscountToggle),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(if (item.isDiscount) "−" else "+/−", color = if (item.isDiscount) NeonRed else Text3,
-                    style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-            }
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .background(NeonRedDim, RoundedCornerShape(8.dp))
-                    .clickable(onClick = onRemove),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Filled.Close, contentDescription = "Remove",
-                    tint = NeonRed, modifier = Modifier.size(14.dp))
-            }
-        }
-
-        // Split mode toggle: = | % | qty
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Surface3, RoundedCornerShape(8.dp))
-                .padding(2.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            ItemSplitMode.entries.forEach { mode ->
-                val selected = item.splitMode == mode
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (selected) NeonGreen else Color.Transparent)
-                        .clickable { onSplitModeChange(mode) }
-                        .padding(vertical = 5.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        when (mode) {
-                            ItemSplitMode.EQUAL -> "="
-                            ItemSplitMode.PERCENTAGE -> "%"
-                            ItemSplitMode.QUANTITY -> "qty"
-                        },
-                        color = if (selected) Bg else Text3,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                    )
-                }
-            }
-        }
-
-        // Member section — varies by mode
-        if (members.isNotEmpty()) {
-            when (item.splitMode) {
-                ItemSplitMode.EQUAL -> {
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text("For:", color = Text3, style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.width(24.dp))
-                        members.forEach { member ->
-                            val active = member.id in item.assignedMemberIds
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(if (active) NeonGreenDim else Surface3)
-                                    .border(1.dp,
-                                        if (active) NeonGreen.copy(alpha = 0.6f) else Border,
-                                        RoundedCornerShape(6.dp))
-                                    .clickable { onToggleMember(member.id) }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                            ) {
-                                Text(member.name.take(8),
-                                    color = if (active) NeonGreen else Text3,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
-                            }
-                        }
-                    }
-                    val assigneeCount = item.assignedMemberIds.size
-                    val amt = item.parsedAmount
-                    if (amt > 0.01 && assigneeCount > 1) {
-                        Text("${formatCurrency(amt / assigneeCount, currencySymbol)}/person",
-                            color = Text3, style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.padding(start = 30.dp))
-                    }
-                }
-
-                ItemSplitMode.PERCENTAGE -> {
-                    val totalPct = item.memberWeights.values.sumOf { it.toDoubleOrNull() ?: 0.0 }
-                    val pctOk = kotlin.math.abs(totalPct - 100.0) < 0.5
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        members.forEach { member ->
-                            Row(verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(member.name.take(10), color = Text2,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.weight(1f))
-                                OutlinedTextField(
-                                    value = item.memberWeights[member.id] ?: "",
-                                    onValueChange = { v ->
-                                        if (v.isEmpty() || v.matches(Regex("^\\d*\\.?\\d{0,2}$")))
-                                            onWeightChange(member.id, v)
-                                    },
-                                    placeholder = { Text("0", color = Text3,
-                                        style = MaterialTheme.typography.labelSmall) },
-                                    suffix = { Text("%", color = Text3,
-                                        style = MaterialTheme.typography.labelSmall) },
-                                    singleLine = true,
-                                    colors = darkFieldColors(),
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                    modifier = Modifier.width(80.dp),
-                                    textStyle = MaterialTheme.typography.bodySmall.copy(color = Text1)
-                                )
-                            }
-                        }
-                        Text(
-                            "Total: ${"%.1f".format(totalPct)}% ${if (pctOk) "✓" else "— must equal 100%"}",
-                            color = if (pctOk) NeonGreen else NeonRed,
-                            style = MaterialTheme.typography.labelSmall
-                        )
-                    }
-                }
-
-                ItemSplitMode.QUANTITY -> {
-                    val totalQty = item.memberWeights.values.sumOf { it.toDoubleOrNull() ?: 0.0 }
-                    val unitPrice = item.amount.toDoubleOrNull() ?: 0.0
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        members.forEach { member ->
-                            Row(verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(member.name.take(10), color = Text2,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.weight(1f))
-                                OutlinedTextField(
-                                    value = item.memberWeights[member.id] ?: "",
-                                    onValueChange = { v ->
-                                        if (v.isEmpty() || v.matches(Regex("^\\d*\\.?\\d{0,2}$")))
-                                            onWeightChange(member.id, v)
-                                    },
-                                    placeholder = { Text("0", color = Text3,
-                                        style = MaterialTheme.typography.labelSmall) },
-                                    suffix = { Text("×", color = Text3,
-                                        style = MaterialTheme.typography.labelSmall) },
-                                    singleLine = true,
-                                    colors = darkFieldColors(),
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                    modifier = Modifier.width(80.dp),
-                                    textStyle = MaterialTheme.typography.bodySmall.copy(color = Text1)
-                                )
-                            }
-                        }
-                        if (totalQty > 0 && unitPrice > 0) {
-                            Text(
-                                "${"%.2f".format(totalQty)} units × ${formatCurrency(unitPrice, currencySymbol)} = ${formatCurrency(unitPrice * totalQty, currencySymbol)}",
-                                color = Text3, style = MaterialTheme.typography.labelSmall
-                            )
-                        }
-                    }
-                }
-            }
         }
     }
 }
-
-// ── Helpers ───────────────────────────────────────────────────────────────────
 
 @Composable
 private fun SectionLabel(text: String) {
@@ -695,81 +622,4 @@ private fun SectionLabel(text: String) {
         modifier = Modifier.padding(horizontal = 2.dp))
 }
 
-@Composable
-private fun CategoryGrid(selected: Category, onSelect: (Category) -> Unit) {
-    val cats = Category.entries
-    val rows = cats.chunked(4)
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        rows.forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                row.forEach { cat ->
-                    val active = cat == selected
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .background(
-                                if (active) cat.color().copy(alpha = 0.15f) else Surface2,
-                                RoundedCornerShape(10.dp)
-                            )
-                            .border(
-                                1.dp,
-                                if (active) cat.color() else Border,
-                                RoundedCornerShape(10.dp)
-                            )
-                            .clickable { onSelect(cat) }
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Icon(cat.icon(), contentDescription = null,
-                                tint = if (active) cat.color() else Text3,
-                                modifier = Modifier.size(16.dp))
-                            Text(cat.displayName(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (active) cat.color() else Text3,
-                                maxLines = 1)
-                        }
-                    }
-                }
-                // Pad incomplete rows
-                repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
-            }
-        }
-    }
-}
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun PaidBySelector(
-    members: List<Member>,
-    selectedId: String,
-    onSelect: (String) -> Unit
-) {
-    var expanded by remember { mutableStateOf(false) }
-    val selected = members.find { it.id == selectedId }
-
-    ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
-        OutlinedTextField(
-            value = selected?.name ?: "Select member",
-            onValueChange = {},
-            readOnly = true,
-            colors = darkFieldColors(),
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
-            modifier = Modifier.fillMaxWidth().menuAnchor()
-        )
-        ExposedDropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            modifier = Modifier.background(Surface2)
-        ) {
-            members.forEach { m ->
-                DropdownMenuItem(
-                    text = { Text(m.name, color = Text1,
-                        style = MaterialTheme.typography.bodySmall) },
-                    onClick = { onSelect(m.id); expanded = false }
-                )
-            }
-        }
-    }
-}

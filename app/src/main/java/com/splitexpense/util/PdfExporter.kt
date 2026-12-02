@@ -8,16 +8,15 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.FileProvider
 import com.splitexpense.data.db.entity.Category
 import com.splitexpense.data.db.entity.Expense
 import com.splitexpense.data.db.entity.ExpenseItem
+import com.splitexpense.data.db.entity.ExpenseItemShare
 import com.splitexpense.data.db.entity.ExpenseSplit
 import com.splitexpense.data.db.entity.Group
-import com.splitexpense.data.db.entity.ItemSplitMode
 import com.splitexpense.data.db.entity.Settlement
-import org.json.JSONArray
-import org.json.JSONObject
 import com.splitexpense.util.displayName
 import com.splitexpense.data.db.entity.Member
 import com.splitexpense.data.model.DebtTransaction
@@ -48,7 +47,6 @@ class PdfExporter(private val context: Context) {
     private val RED       = Color.parseColor("#C0392B")
     private val RED_BG    = Color.parseColor("#FDEDEB")
     private val HEADER_BG = Color.parseColor("#111111")
-    private val ACCENT    = Color.parseColor("#111111")
     private val WHITE     = Color.WHITE
 
     private val dateFmt   = SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
@@ -65,6 +63,7 @@ class PdfExporter(private val context: Context) {
         debts: List<DebtTransaction>,
         settlements: List<Settlement> = emptyList(),
         expenseItems: List<ExpenseItem> = emptyList(),
+        itemShares: List<ExpenseItemShare> = emptyList(),
         // Currency is now an app-wide setting (AppSettingsManager), not per-group.
         // Defaults to the group's stored (vestigial) currencyCode for any caller
         // that hasn't been updated to pass the live app-wide symbol explicitly.
@@ -74,6 +73,7 @@ class PdfExporter(private val context: Context) {
         val memberMap    = members.associateBy { it.id }
         val splitsMap    = splits.groupBy { it.expenseId }
         val itemsMap     = expenseItems.groupBy { it.expenseId }
+        val sharesByItem = itemShares.groupBy { it.itemId }
         // Pre-compute each member's raw expense share (sum of their split amounts).
         // Used in the summary page so the Share column reflects expense obligations,
         // not the settlement-adjusted net balance.
@@ -85,7 +85,7 @@ class PdfExporter(private val context: Context) {
         doc.finishPage(p1)
 
         // Page 2+ – expense detail
-        drawExpensePages(doc, expenses, splitsMap, memberMap, itemsMap, currencySymbol)
+        drawExpensePages(doc, expenses, splitsMap, memberMap, itemsMap, sharesByItem, currencySymbol)
 
         val fileName = "FairShare_${group.name.replace(Regex("[^A-Za-z0-9]"), "_")}.pdf"
         val file = File(context.cacheDir, fileName)
@@ -284,6 +284,7 @@ class PdfExporter(private val context: Context) {
         splitsMap: Map<String, List<ExpenseSplit>>,
         memberMap: Map<String, Member>,
         itemsMap: Map<String, List<ExpenseItem>> = emptyMap(),
+        sharesByItem: Map<String, List<ExpenseItemShare>> = emptyMap(),
         currencySymbol: String = "₹"
     ) {
         if (expenses.isEmpty()) return
@@ -378,9 +379,6 @@ class PdfExporter(private val context: Context) {
                 c.drawText("BILL ITEMS", M + 76f, y, txt(INK_LIGHT, 5.5f, bold = true))
                 y += ITEM_LBL
                 for (item in expItems) {
-                    val splitMode = runCatching { ItemSplitMode.valueOf(item.splitMode) }
-                        .getOrDefault(ItemSplitMode.EQUAL)
-
                     // Line 1: item name (left) + amount (right)
                     val itemName = if (item.name.length > 40) item.name.take(38) + "…" else item.name
                     c.drawText("▸ $itemName", M + 76f, y, txt(INK_LIGHT, 7f))
@@ -389,33 +387,10 @@ class PdfExporter(private val context: Context) {
                     y += 9f
 
                     // Line 2: member assignments — full names, no truncation pressure
-                    val assignedLabel = when (splitMode) {
-                        ItemSplitMode.PERCENTAGE -> {
-                            val weighted = parseWeightedIds(item.assignedMemberIds)
-                            val totalPct = weighted.sumOf { it.second }
-                            if (weighted.isEmpty()) "All members (equal)"
-                            else weighted.mapNotNull { (id, w) ->
-                                memberMap[id]?.name?.let { name ->
-                                    val pct = if (totalPct > 0) w / totalPct * 100 else 0.0
-                                    "$name ${"%.0f".format(pct)}%"
-                                }
-                            }.joinToString("  ·  ")
-                        }
-                        ItemSplitMode.QUANTITY -> {
-                            val weighted = parseWeightedIds(item.assignedMemberIds)
-                            if (weighted.isEmpty()) "All members (equal)"
-                            else weighted.mapNotNull { (id, w) ->
-                                memberMap[id]?.name?.let { name ->
-                                    "$name ×${"%.0f".format(w)}"
-                                }
-                            }.joinToString("  ·  ")
-                        }
-                        else -> {
-                            val assignedIds = parseJsonIds(item.assignedMemberIds)
-                            if (assignedIds.isEmpty()) "All members (equal)"
-                            else assignedIds.mapNotNull { memberMap[it]?.name }.joinToString("  ·  ")
-                        }
-                    }
+                    val assignedLabel = itemShareLabel(
+                        item.splitMode, sharesByItem[item.id].orEmpty(), memberMap.size,
+                        everyone = "All members (equal)", separator = "  ·  "
+                    ) { id -> memberMap[id]?.name }
                     c.drawText(assignedLabel, M + 88f, y, txt(INK_LIGHT, 6f))
                     y += 11f   // line 1 (9f) + line 2 (11f) = 20f = ITEM_H
                 }
@@ -490,33 +465,6 @@ class PdfExporter(private val context: Context) {
     private fun paint8w(text: String): Float =
         Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 8.5f }.measureText(text)
 
-    /** Deserialises a plain-ID array: `["id1","id2"]` → list of id strings. */
-    private fun parseJsonIds(json: String): List<String> = try {
-        val arr = JSONArray(json)
-        (0 until arr.length()).map { arr.getString(it) }
-    } catch (_: Exception) { emptyList() }
-
-    /** Deserialises a weighted array: `[{"id":"…","w":60.0}]` → list of (id, weight) pairs. */
-    private fun parseWeightedIds(json: String): List<Pair<String, Double>> = try {
-        val arr = JSONArray(json)
-        (0 until arr.length()).mapNotNull { i ->
-            runCatching {
-                val obj = arr.getJSONObject(i)
-                obj.getString("id") to obj.getDouble("w")
-            }.getOrNull()
-        }
-    } catch (_: Exception) { emptyList() }
-
-    /** Returns an Android color int matching the app's per-category palette. */
-    private fun categoryColorInt(cat: Category): Int = when (cat) {
-        Category.FOOD          -> Color.parseColor("#EF5350")
-        Category.TRAVEL        -> Color.parseColor("#29B6F6")
-        Category.UTILITIES     -> Color.parseColor("#FFCA28")
-        Category.ENTERTAINMENT -> Color.parseColor("#66BB6A")
-        Category.SHOPPING      -> Color.parseColor("#7E57C2")
-        Category.HEALTH        -> Color.parseColor("#EC407A")
-        Category.DRINKS        -> Color.parseColor("#FF7043")
-        Category.BEVERAGES     -> Color.parseColor("#26C6DA")
-        Category.OTHER         -> Color.parseColor("#78909C")
-    }
+    /** Category colour as an Android colour int — from the app's palette ([color]), so chart and PDF never drift. */
+    private fun categoryColorInt(cat: Category): Int = cat.color().toArgb()
 }

@@ -12,7 +12,7 @@ val BorderHi  = Color(0xFF3A3A3A)
 
 val Text1     = Color(0xFFF5F5F5)
 val Text2     = Color(0xFFBBBBBB)
-val Text3     = Color(0xFF808080)
+val Text3     = Color(0xFF909090)   // ≥ 4.86:1 on every surface (WCAG AA); #808080 fell to 3.9:1 on Surface3
 
 val NeonGreen     = Color(0xFF4AFF8C)
 val NeonGreenDim  = Color(0x1F4AFF8C)

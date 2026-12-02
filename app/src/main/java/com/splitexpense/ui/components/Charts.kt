@@ -11,6 +11,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -230,7 +233,8 @@ fun InteractivePieChart(
                                 Modifier.border(1.dp, entry.color.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
                             else Modifier
                         )
-                        .clickable { selectedIndex = if (isSelected) -1 else i }
+                        .selectable(selected = isSelected, role = Role.Button) { selectedIndex = if (isSelected) -1 else i }
+                        .heightIn(min = MinTouchTarget)
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -260,11 +264,6 @@ fun InteractivePieChart(
         }
     }
 }
-
-// ── Backward-compat: CategoryChart now shows the interactive pie ───────────────
-@Composable
-fun CategoryChart(entries: List<ChartEntry>, modifier: Modifier = Modifier, currencySymbol: String = "₹") =
-    InteractivePieChart(entries = entries, modifier = modifier, currencySymbol = currencySymbol)
 
 // ── Horizontal bar chart ──────────────────────────────────────────────────────
 @Composable
@@ -311,15 +310,3 @@ fun HorizontalBarChart(entries: List<ChartEntry>, modifier: Modifier = Modifier,
         }
     }
 }
-
-// Backward-compat aliases
-@Composable
-fun DonutChart(
-    entries: List<ChartEntry>,
-    modifier: Modifier = Modifier,
-    centerLabel: String = "",
-    currencySymbol: String = "₹"
-) = InteractivePieChart(entries = entries, modifier = modifier, centerLabel = centerLabel, currencySymbol = currencySymbol)
-
-@Composable
-fun ChartLegend(entries: List<ChartEntry>, modifier: Modifier = Modifier) { /* no-op */ }

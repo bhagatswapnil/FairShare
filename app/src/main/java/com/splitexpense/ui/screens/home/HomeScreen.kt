@@ -11,18 +11,22 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalDensity
+import com.splitexpense.ui.components.TapTarget
+import com.splitexpense.ui.components.MinTouchTarget
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -31,6 +35,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.splitexpense.data.db.entity.Group
 import com.splitexpense.data.db.entity.Member
 import com.splitexpense.ui.components.ApiKeyDialog
+import com.splitexpense.data.model.findMe
+import com.splitexpense.data.model.toCents
+import com.splitexpense.util.formatCurrency
 import com.splitexpense.ui.theme.*
 import com.splitexpense.util.ApiKeyManager
 import com.splitexpense.util.SUPPORTED_CURRENCIES
@@ -48,13 +55,14 @@ fun HomeScreen(
     val context = LocalContext.current
     val apiKeyManager = remember { ApiKeyManager(context) }
 
-    var searchQuery         by remember { mutableStateOf("") }
-    var showCreateDialog    by remember { mutableStateOf(false) }
-    var showApiKeyDialog    by remember { mutableStateOf(false) }
-    var showCurrencyDialog  by remember { mutableStateOf(false) }
+    var searchQuery         by rememberSaveable { mutableStateOf("") }
+    var showCreateDialog    by rememberSaveable { mutableStateOf(false) }
+    var showApiKeyDialog    by rememberSaveable { mutableStateOf(false) }
+    var showCurrencyDialog  by rememberSaveable { mutableStateOf(false) }
+    var showNameDialog      by rememberSaveable { mutableStateOf(false) }
     var showOverflowMenu    by remember { mutableStateOf(false) }
     // URI chosen by the file picker — held until the user confirms the restore dialog.
-    var pendingRestoreUri   by remember { mutableStateOf<android.net.Uri?>(null) }
+    var pendingRestoreUri   by rememberSaveable { mutableStateOf<android.net.Uri?>(null) }
 
     // ── File picker for restore ────────────────────────────────────────────────
     val restoreLauncher = rememberLauncherForActivityResult(
@@ -131,6 +139,31 @@ fun HomeScreen(
                                     .background(Surface2)
                                     .border(1.dp, Border, RoundedCornerShape(8.dp))
                             ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (state.myName.isBlank()) "Your name" else "Your name · ${state.myName}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Text1,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Filled.Person,
+                                            contentDescription = null,
+                                            tint = Text2,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    onClick = { showOverflowMenu = false; showNameDialog = true },
+                                    colors = MenuDefaults.itemColors(
+                                        textColor        = Text1,
+                                        leadingIconColor = Text2
+                                    )
+                                )
+                                HorizontalDivider(color = Border, thickness = 0.5.dp)
                                 DropdownMenuItem(
                                     text = {
                                         Text(
@@ -249,13 +282,14 @@ fun HomeScreen(
                         modifier = Modifier.weight(1f)
                     )
                     if (searchQuery.isNotEmpty()) {
-                        Spacer(Modifier.width(4.dp))
-                        Icon(
-                            Icons.Filled.Close,
-                            contentDescription = "Clear",
-                            tint = Text3,
-                            modifier = Modifier.size(14.dp).clickable { searchQuery = "" }
-                        )
+                        IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(MinTouchTarget)) {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = "Clear search",
+                                tint = Text2,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -279,9 +313,15 @@ fun HomeScreen(
                             groupCount     = state.groups.size,
                             totalExpense   = state.groupTotals.values.sum(),
                             totalPending   = state.groupPendingAmounts.values.sum(),
-                            currencySymbol = state.currencySymbol
+                            currencySymbol = state.currencySymbol,
+                            myNet          = state.myNetTotal.takeIf { state.groupMyBalances.isNotEmpty() }
                         )
-                        Spacer(Modifier.height(18.dp))
+                        Spacer(Modifier.height(12.dp))
+                        if (state.myName.isBlank() && state.groups.isNotEmpty()) {
+                            NamePromptCard(onSetName = { showNameDialog = true })
+                            Spacer(Modifier.height(12.dp))
+                        }
+                        Spacer(Modifier.height(6.dp))
                     }
 
                     if (filtered.isEmpty()) {
@@ -326,6 +366,7 @@ fun HomeScreen(
                                 pending        = pending,
                                 settled        = settled,
                                 members        = state.groupMembers[group.id] ?: emptyList(),
+                                myBalance      = state.groupMyBalances[group.id],
                                 currencySymbol = state.currencySymbol,
                                 onClick        = { onGroupClick(group.id) }
                             )
@@ -338,7 +379,8 @@ fun HomeScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .border(1.dp, Border, RoundedCornerShape(14.dp))
-                                    .clickable { showCreateDialog = true }
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable(role = Role.Button) { showCreateDialog = true }
                                     .padding(16.dp),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -395,6 +437,15 @@ fun HomeScreen(
                 showCurrencyDialog = false
             },
             onDismiss = { showCurrencyDialog = false }
+        )
+    }
+
+    if (showNameDialog) {
+        MyNameDialog(
+            currentName  = state.myName,
+            groupMembers = state.groupMembers,
+            onSave       = { viewModel.setMyName(it); showNameDialog = false },
+            onDismiss    = { showNameDialog = false }
         )
     }
 
@@ -501,67 +552,79 @@ fun HomeScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SummaryBanner(groupCount: Int, totalExpense: Double, totalPending: Double, currencySymbol: String) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Surface2, RoundedCornerShape(14.dp))
-            .border(1.dp, Border, RoundedCornerShape(14.dp))
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        // Groups count
-        Column {
-            Text(
-                "$groupCount",
-                style = MaterialTheme.typography.titleLarge,
-                color = Text1,
-                fontWeight = FontWeight.Bold
-            )
-            Text("GROUPS", style = MaterialTheme.typography.labelSmall, color = Text3, letterSpacing = 0.8.sp)
+private fun SummaryBanner(
+    groupCount: Int,
+    totalExpense: Double,
+    totalPending: Double,
+    currencySymbol: String,
+    /** The user's net across groups (+ owed, − owes); null when their name isn't set / matched anywhere. */
+    myNet: Double?
+) {
+    val stats = buildList {
+        add(Triple("$groupCount", "GROUPS", Text1))
+        add(Triple(formatAmount(totalExpense, currencySymbol), "TOTAL", Text1))
+        add(Triple(formatAmount(totalPending, currencySymbol), "PENDING", AmberAccent))
+        if (myNet != null) {
+            // Your overall position — the number most people open the app for.
+            val cents = myNet.toCents()
+            add(Triple(
+                if (cents == 0L) "Settled" else formatAmount(kotlin.math.abs(myNet), currencySymbol),
+                when { cents < 0 -> "YOU OWE"; cents > 0 -> "YOU'RE OWED"; else -> "YOU" },
+                if (cents < 0) NeonRed else NeonGreen
+            ))
         }
+    }
+    val modifier = Modifier
+        .fillMaxWidth()
+        .background(Surface2, RoundedCornerShape(14.dp))
+        .border(1.dp, Border, RoundedCornerShape(14.dp))
+        .padding(horizontal = 16.dp, vertical = 14.dp)
 
-        Box(modifier = Modifier.width(1.dp).height(40.dp).background(Border))
-
-        // Total spent
-        Column {
-            Text(
-                formatAmount(totalExpense, currencySymbol),
-                style = MaterialTheme.typography.titleLarge,
-                color = Text1,
-                fontWeight = FontWeight.Bold
-            )
-            Text("TOTAL", style = MaterialTheme.typography.labelSmall, color = Text3, letterSpacing = 0.8.sp)
-        }
-
-        Box(modifier = Modifier.width(1.dp).height(40.dp).background(Border))
-
-        // Pending (amber)
-        Column {
-            Text(
-                formatAmount(totalPending, currencySymbol),
-                style = MaterialTheme.typography.titleLarge,
-                color = AmberAccent,
-                fontWeight = FontWeight.Bold
-            )
-            Text("PENDING", style = MaterialTheme.typography.labelSmall, color = Text3, letterSpacing = 0.8.sp)
-        }
-
-        // Emoji icon button
-        Box(
-            modifier = Modifier
-                .size(46.dp)
-                .background(Surface3, RoundedCornerShape(12.dp))
-                .border(1.dp, Border, RoundedCornerShape(12.dp)),
-            contentAlignment = Alignment.Center
+    if (LocalDensity.current.fontScale >= 1.3f) {
+        // Large system font: let the stats wrap instead of squeezing four columns into one line.
+        FlowRow(
+            modifier = modifier,
+            horizontalArrangement = Arrangement.spacedBy(24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) { stats.forEach { (v, l, c) -> BannerStat(v, l, c) } }
+    } else {
+        Row(
+            modifier = modifier,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("💰", fontSize = 20.sp)
+            stats.forEachIndexed { i, (v, l, c) ->
+                if (i > 0) Box(modifier = Modifier.width(1.dp).height(40.dp).background(Border))
+                BannerStat(v, l, c)
+            }
+            if (myNet == null) {
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .background(Surface3, RoundedCornerShape(12.dp))
+                        .border(1.dp, Border, RoundedCornerShape(12.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("💰", fontSize = 20.sp)
+                }
+            }
         }
     }
 }
 
+@Composable
+private fun BannerStat(value: String, label: String, color: Color) {
+    Column {
+        Text(value, style = MaterialTheme.typography.titleLarge, color = color, fontWeight = FontWeight.Bold,
+            maxLines = 1, softWrap = false)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = Text3, letterSpacing = 0.8.sp,
+            maxLines = 1, softWrap = false)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun GroupCard(
     group: Group,
@@ -569,6 +632,8 @@ private fun GroupCard(
     pending: Double,
     settled: Double,
     members: List<Member>,
+    /** The user's settle-up balance in this group (+ owed, − owes); null when they aren't a member. */
+    myBalance: Double?,
     currencySymbol: String,
     onClick: () -> Unit
 ) {
@@ -592,7 +657,7 @@ private fun GroupCard(
             .background(Surface2, RoundedCornerShape(16.dp))
             .border(1.dp, Border, RoundedCornerShape(16.dp))
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
+            .clickable(onClickLabel = "Open group", role = Role.Button, onClick = onClick)
     ) {
         // Left accent bar
         Box(
@@ -640,6 +705,19 @@ private fun GroupCard(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    if (myBalance != null && hasExpenses) {
+                        val cents = myBalance.toCents()
+                        Text(
+                            when {
+                                cents < 0 -> "You owe ${formatCurrency(-myBalance, symbol)}"
+                                cents > 0 -> "You're owed ${formatCurrency(myBalance, symbol)}"
+                                else      -> "You're settled up"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = when { cents < 0 -> NeonRed; cents > 0 -> NeonGreen; else -> Text2 },
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
 
                 // Total spent (top-right)
@@ -667,10 +745,11 @@ private fun GroupCard(
             Spacer(Modifier.height(10.dp))
 
             // ── Bottom row: member avatars | member count | pending chip ───────
-            Row(
+            // FlowRow: with a large system font the chip drops below instead of squeezing to "expense/s".
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 // Overlapping member avatar circles (up to 4)
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -814,9 +893,9 @@ private fun EmptyState(hasGroups: Boolean) {
 
 @Composable
 private fun CreateGroupDialog(onDismiss: () -> Unit, onCreate: (String, String, String) -> Unit) {
-    var name by remember { mutableStateOf("") }
-    var desc by remember { mutableStateOf("") }
-    var selectedEmoji by remember { mutableStateOf("💰") }
+    var name by rememberSaveable { mutableStateOf("") }
+    var desc by rememberSaveable { mutableStateOf("") }
+    var selectedEmoji by rememberSaveable { mutableStateOf("💰") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -873,7 +952,7 @@ fun CurrencySelector(selected: String, onSelect: (String) -> Unit) {
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
             colors = darkFieldColors(),
             singleLine = true,
-            modifier = Modifier.fillMaxWidth().menuAnchor()
+            modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable)
         )
         ExposedDropdownMenu(
             expanded = expanded,
@@ -900,7 +979,7 @@ fun CurrencySelector(selected: String, onSelect: (String) -> Unit) {
  */
 @Composable
 private fun CurrencyPickerDialog(currentCode: String, onSave: (String) -> Unit, onDismiss: () -> Unit) {
-    var selected by remember(currentCode) { mutableStateOf(currentCode) }
+    var selected by rememberSaveable(currentCode) { mutableStateOf(currentCode) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -932,13 +1011,15 @@ private fun CurrencyPickerDialog(currentCode: String, onSave: (String) -> Unit, 
 
 @Composable
 private fun EmojiGrid(selected: String, onSelect: (String) -> Unit) {
-    groupEmojis.chunked(6).forEach { row ->
+    // 4 per row so each tile can be a full 48 dp touch target inside the dialog.
+    groupEmojis.chunked(4).forEach { row ->
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             row.forEach { emoji ->
                 val isSelected = emoji == selected
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(MinTouchTarget)
+                        .clip(RoundedCornerShape(8.dp))
                         .background(
                             if (isSelected) NeonGreenDim else Surface3,
                             RoundedCornerShape(8.dp)
@@ -948,10 +1029,10 @@ private fun EmojiGrid(selected: String, onSelect: (String) -> Unit) {
                             if (isSelected) NeonGreen else Border,
                             RoundedCornerShape(8.dp)
                         )
-                        .clickable { onSelect(emoji) },
+                        .selectable(selected = isSelected, role = Role.RadioButton) { onSelect(emoji) },
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(emoji, fontSize = 18.sp)
+                    Text(emoji, fontSize = 22.sp)
                 }
             }
         }
@@ -963,14 +1044,16 @@ private fun EmojiGrid(selected: String, onSelect: (String) -> Unit) {
 
 @Composable
 private fun IconBtn(onClick: () -> Unit, content: @Composable () -> Unit) {
-    Box(
-        modifier = Modifier
-            .size(40.dp)
-            .background(Surface3, RoundedCornerShape(10.dp))
-            .border(1.dp, Border, RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) { content() }
+    // 40 dp tile inside a 48 dp touch target. The icon inside must carry the contentDescription.
+    TapTarget(onClick = onClick) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .background(Surface3, RoundedCornerShape(10.dp))
+                .border(1.dp, Border, RoundedCornerShape(10.dp)),
+            contentAlignment = Alignment.Center
+        ) { content() }
+    }
 }
 
 @Composable
@@ -1003,3 +1086,111 @@ fun darkFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedContainerColor  = Surface3,
     unfocusedContainerColor = Surface3,
 )
+
+// ── "You" ─────────────────────────────────────────────────────────────────────
+
+/** Shown on Home until the user sets their name — without it nothing can say "you owe". */
+@Composable
+private fun NamePromptCard(onSetName: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(NeonGreenDim, RoundedCornerShape(14.dp))
+            .border(1.dp, NeonGreen.copy(alpha = 0.3f), RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClickLabel = "Set your name", role = Role.Button, onClick = onSetName)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Icon(Icons.Filled.Person, contentDescription = null, tint = NeonGreen, modifier = Modifier.size(22.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("Which member are you?", style = MaterialTheme.typography.titleMedium, color = Text1, fontWeight = FontWeight.Bold)
+            Text(
+                "Set your name to see what you owe and are owed in every group.",
+                style = MaterialTheme.typography.bodyMedium, color = Text2
+            )
+        }
+        Text("Set", style = MaterialTheme.typography.titleSmall, color = NeonGreen, fontWeight = FontWeight.Bold)
+    }
+}
+
+/**
+ * Sets the user's app-wide name. Shows live how many groups it matches a member in (names match
+ * ignoring case and spaces), and offers the member names already in their groups as one-tap picks.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MyNameDialog(
+    currentName: String,
+    groupMembers: Map<String, List<Member>>,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var name by rememberSaveable { mutableStateOf(currentName) }
+    val groupsWithMembers = groupMembers.values.filter { it.isNotEmpty() }
+    val matched = groupsWithMembers.count { findMe(it, name) != null }
+    // Distinct names across groups, most common first — usually "you" is in the most groups.
+    val suggestions = remember(groupMembers) {
+        groupMembers.values.flatten()
+            .groupBy { com.splitexpense.data.model.normaliseName(it.name) }
+            .values.sortedByDescending { it.size }
+            .map { it.first().name.trim() }
+            .take(8)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor   = Surface2,
+        shape            = RoundedCornerShape(16.dp),
+        icon  = { Icon(Icons.Filled.Person, contentDescription = null, tint = NeonGreen) },
+        title = { Text("Your name", color = Text1, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium) },
+        text  = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    "Use the name you were added as in your groups. FairShare matches it to a member in each group to show what you owe.",
+                    style = MaterialTheme.typography.bodySmall, color = Text2
+                )
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    singleLine = true,
+                    label = { Text("Your name", style = MaterialTheme.typography.bodySmall) },
+                    colors = darkFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (name.isNotBlank() && groupsWithMembers.isNotEmpty()) {
+                    Text(
+                        if (matched == 0) "No member called \"${name.trim()}\" in any group yet."
+                        else "Found in $matched of ${groupsWithMembers.size} ${if (groupsWithMembers.size == 1) "group" else "groups"}.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (matched == 0) AmberAccent else NeonGreen
+                    )
+                }
+                if (suggestions.isNotEmpty()) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        suggestions.forEach { s ->
+                            val selected = com.splitexpense.data.model.normaliseName(s) ==
+                                com.splitexpense.data.model.normaliseName(name)
+                            FilterChip(
+                                selected = selected,
+                                onClick = { name = s },
+                                label = { Text(s, style = MaterialTheme.typography.bodySmall) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = Surface3, labelColor = Text2,
+                                    selectedContainerColor = NeonGreenDim, selectedLabelColor = NeonGreen
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(name) }) {
+                Text(if (name.isBlank() && currentName.isNotBlank()) "Clear" else "Save", color = NeonGreen, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Text3) } }
+    )
+}

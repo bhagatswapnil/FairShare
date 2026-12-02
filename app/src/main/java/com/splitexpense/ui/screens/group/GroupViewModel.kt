@@ -10,6 +10,7 @@ import com.splitexpense.SplitExpenseApplication
 import com.splitexpense.data.db.entity.Category
 import com.splitexpense.data.db.entity.Expense
 import com.splitexpense.data.db.entity.ExpenseItem
+import com.splitexpense.data.db.entity.ExpenseItemShare
 import com.splitexpense.data.db.entity.ExpenseSplit
 import com.splitexpense.data.db.entity.Group
 import com.splitexpense.data.db.entity.Member
@@ -17,7 +18,9 @@ import com.splitexpense.data.db.entity.MemberAccount
 import com.splitexpense.data.db.entity.Settlement
 import com.splitexpense.data.model.DebtTransaction
 import com.splitexpense.data.model.MemberBalance
+import com.splitexpense.data.model.findMe
 import com.splitexpense.data.model.mergeBalancesByAccount
+import com.splitexpense.data.model.myBalance
 import com.splitexpense.data.repository.ExpenseRepository
 import com.splitexpense.util.AppSettingsManager
 import com.splitexpense.util.PdfExporter
@@ -50,9 +53,19 @@ data class GroupUiState(
     val splitCountByExpenseId: Map<String, Int> = emptyMap(),
     val splitsByExpenseId: Map<String, List<ExpenseSplit>> = emptyMap(),
     val expenseItemsByExpenseId: Map<String, List<ExpenseItem>> = emptyMap(),
+    /** itemId → who shares that item ([ExpenseItemShare]). Written together with the items. */
+    val itemSharesByItemId: Map<String, List<ExpenseItemShare>> = emptyMap(),
     /** The single app-wide currency symbol (e.g. "₹", "$"). Defaults to "₹" until loaded. */
-    val currencySymbol: String = "₹"
-)
+    val currencySymbol: String = "₹",
+    /** The user's app-wide name; matched to a member to give "you" views. Collected separately. */
+    val myName: String = ""
+) {
+    /** The member who is the user in this group, or null (name not set / not a member here). */
+    val me: Member? get() = findMe(members, myName)
+
+    /** The user's settle-up balance (their linked account's, if linked): + owed, − owes. */
+    val myBalance: MemberBalance? get() = myBalance(me, accountBalances)
+}
 
 class GroupViewModel(
     private val repository: ExpenseRepository,
@@ -70,15 +83,30 @@ class GroupViewModel(
     init {
         // Collect bill-scan items separately (6th flow — beyond combine's 5-arg limit)
         viewModelScope.launch {
-            repository.getItemsForGroup(groupId).collect { items ->
-                _uiState.update { it.copy(expenseItemsByExpenseId = items.groupBy { it.expenseId }) }
-            }
+            // Items and their shares together, so the card never shows items without their members.
+            repository.getItemsForGroup(groupId)
+                .combine(repository.getItemSharesForGroup(groupId)) { items, shares -> items to shares }
+                .collect { (items, shares) ->
+                    _uiState.update {
+                        it.copy(
+                            expenseItemsByExpenseId = items.groupBy { item -> item.expenseId },
+                            itemSharesByItemId      = shares.groupBy { share -> share.itemId }
+                        )
+                    }
+                }
         }
 
         // Collect the app-wide currency separately too — same reasoning as the items flow.
         viewModelScope.launch {
             appSettingsManager.currencyCode.collect { code ->
                 _uiState.update { it.copy(currencySymbol = currencySymbolFor(code)) }
+            }
+        }
+
+        // And the user's own name (for the "you" views).
+        viewModelScope.launch {
+            appSettingsManager.myName.collect { name ->
+                _uiState.update { it.copy(myName = name) }
             }
         }
 
@@ -122,13 +150,14 @@ class GroupViewModel(
                     isLoading              = false
                 )
             }.collect { newState ->
-                // Use update (CAS) so the expenseItemsByExpenseId and currencySymbol written
-                // by the other two coroutines are never silently overwritten by a concurrent
-                // combine emission.
+                // Use update (CAS) so the fields written by the other collectors
+                // (items, currency, name) are never silently overwritten by a combine emission.
                 _uiState.update { current ->
                     newState.copy(
                         expenseItemsByExpenseId = current.expenseItemsByExpenseId,
-                        currencySymbol          = current.currencySymbol
+                        itemSharesByItemId      = current.itemSharesByItemId,
+                        currencySymbol          = current.currencySymbol,
+                        myName                  = current.myName
                     )
                 }
             }
@@ -194,20 +223,17 @@ class GroupViewModel(
 
     // ── Settlement actions ─────────────────────────────────────────────────────
 
-    /** Records a full settlement of the given debt transaction. */
-    fun recordSettlement(debt: DebtTransaction) {
-        if (isSettling) return
+    /**
+     * Records a payment of any amount between two settle-up parties (a solo member, or a linked
+     * account's representative). Used for "Settle" (pre-filled with the suggested debt, editable for
+     * partial payments) and free-form "Record payment".
+     */
+    fun recordPayment(fromId: String, fromName: String, toId: String, toName: String, amount: Double, date: Long) {
+        if (isSettling || fromId == toId || amount <= 0.0) return
         isSettling = true
         viewModelScope.launch {
             try {
-                repository.addSettlement(
-                    groupId  = groupId,
-                    fromId   = debt.fromId,
-                    toId     = debt.toId,
-                    fromName = debt.fromName,
-                    toName   = debt.toName,
-                    amount   = debt.amount
-                )
+                repository.addSettlement(groupId, fromId, toId, fromName, toName, amount, date)
             } finally {
                 isSettling = false
             }
@@ -231,6 +257,7 @@ class GroupViewModel(
                 withContext(Dispatchers.IO) {
                     val allSplits = repository.getSplitsForGroupOnce(groupId)
                     val allItems  = repository.getItemsForGroupOnce(groupId)
+                    val allShares = repository.getItemSharesForGroupOnce(groupId)
                     PdfExporter(context).export(
                         group          = group,
                         members        = state.members,
@@ -240,6 +267,7 @@ class GroupViewModel(
                         debts          = state.simplifiedDebts,
                         settlements    = state.settlements,
                         expenseItems   = allItems,
+                        itemShares     = allShares,
                         currencySymbol = state.currencySymbol
                     )
                 }

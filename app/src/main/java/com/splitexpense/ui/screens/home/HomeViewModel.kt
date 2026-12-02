@@ -8,6 +8,10 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.splitexpense.SplitExpenseApplication
 import com.splitexpense.data.db.entity.Group
 import com.splitexpense.data.db.entity.Member
+import com.splitexpense.data.model.centsToAmount
+import com.splitexpense.data.model.findMe
+import com.splitexpense.data.model.myBalance
+import com.splitexpense.data.model.toCents
 import com.splitexpense.data.repository.ExpenseRepository
 import com.splitexpense.util.AppSettingsManager
 import com.splitexpense.util.BackupManager
@@ -28,8 +32,15 @@ data class HomeUiState(
     /** The single app-wide currency. Same value for every group — see [AppSettingsManager]. */
     val currencyCode: String = "INR",
     val currencySymbol: String = "₹",
+    /** The user's app-wide name (blank = not set). */
+    val myName: String = "",
+    /** groupId → the user's settle-up balance there (+ owed, − owes); only groups where the name matches a member. */
+    val groupMyBalances: Map<String, Double> = emptyMap(),
     val isLoading: Boolean = true
-)
+) {
+    /** The user's net across every group they're in (safe to sum: currency is app-wide). */
+    val myNetTotal: Double get() = groupMyBalances.values.sumOf { it.toCents() }.centsToAmount()
+}
 
 /**
  * Represents the current state of a backup or restore operation.
@@ -76,31 +87,36 @@ class HomeViewModel(
             repository.getAllSettlements()
         ) { settledAmounts, allSettlements -> Pair(settledAmounts, allSettlements) },
 
-        // Batch 4: the single app-wide currency — same value applies to every group.
-        appSettingsManager.currencyCode
+        // Batch 4: app-wide settings — the single currency and the user's own name.
+        appSettingsManager.currencyCode.combine(appSettingsManager.myName) { code, name -> code to name }
 
-    ) { (groups, totals, counts), (allMembers, allExpenses, allSplits), (settledMap, allSettlements), currencyCode ->
+    ) { (groups, totals, counts), (allMembers, allExpenses, allSplits), (settledMap, allSettlements), (currencyCode, myName) ->
 
-        // Group settlements by groupId so computePendingPerGroup can factor them in
-        val settlementsByGroup = allSettlements.groupBy { it.groupId }
-
-        val pendingMap = repository.computePendingPerGroup(
+        val membersByGroup = allMembers.groupBy { it.groupId }
+        val balancesByGroup = repository.mergedBalancesPerGroup(
             groups         = groups,
             allMembers     = allMembers,
             allExpenses    = allExpenses,
             allSplits      = allSplits,
-            allSettlements = settlementsByGroup
+            allSettlements = allSettlements.groupBy { it.groupId }
         )
+        val pendingMap = balancesByGroup.mapValues { (_, b) -> b.filter { it.netBalance > 0.0 }.sumOf { it.netBalance } }
+        val myBalances = balancesByGroup.mapNotNull { (groupId, b) ->
+            val me = findMe(membersByGroup[groupId] ?: emptyList(), myName)
+            myBalance(me, b)?.let { groupId to it.netBalance }
+        }.toMap()
 
         HomeUiState(
             groups              = groups,
             groupTotals         = totals,
             groupMemberCounts   = counts,
-            groupMembers        = allMembers.groupBy { it.groupId },
+            groupMembers        = membersByGroup,
             groupPendingAmounts = pendingMap,
             groupSettledAmounts = settledMap,
             currencyCode        = currencyCode,
             currencySymbol      = currencySymbolFor(currencyCode),
+            myName              = myName,
+            groupMyBalances     = myBalances,
             isLoading           = false
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HomeUiState())
@@ -111,8 +127,8 @@ class HomeViewModel(
     val backupRestoreState: StateFlow<BackupRestoreState> = _backupRestoreState.asStateFlow()
 
     /**
-     * Serialises the entire DB to a JSON file in the cache dir and emits [BackupRestoreState.BackupReady]
-     * with the FileProvider URI when done.  The UI is responsible for launching the share sheet.
+     * Writes a ZIP backup of the entire DB via [BackupManager] (Downloads on API 29+) and emits
+     * [BackupRestoreState.BackupReady] with the display path shown to the user.
      */
     fun createBackup() {
         if (_backupRestoreState.value is BackupRestoreState.InProgress) return
@@ -159,6 +175,9 @@ class HomeViewModel(
 
     /** Changes the single app-wide currency. Reflected immediately on every open screen. */
     fun setCurrencyCode(code: String) = appSettingsManager.setCurrencyCode(code)
+
+    /** Sets the user's app-wide name; every screen re-matches "you" immediately. */
+    fun setMyName(name: String) = appSettingsManager.setMyName(name)
 
     companion object {
         val Factory: ViewModelProvider.Factory = viewModelFactory {

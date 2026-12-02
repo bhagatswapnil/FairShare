@@ -1,0 +1,111 @@
+package com.splitexpense.data.model
+
+import java.math.BigDecimal
+import java.math.RoundingMode
+import kotlin.math.abs
+import kotlin.math.floor
+
+// Money helpers. Amounts are stored as REAL in the DB, but every amount that is written is a whole
+// number of cents, and all split / balance arithmetic happens in Long cents. Doing the math in
+// Double and rounding each share independently is what used to leak cents (100 / 3 → 3 × 33.33).
+
+/**
+ * Exact cents for an amount, rounded half-up. Goes through the shortest decimal representation
+ * (`BigDecimal.valueOf`) so binary noise doesn't flip the rounding: 1.005 → 101, not 100.
+ */
+fun Double.toCents(): Long {
+    require(isFinite()) { "Amount must be a finite number" }
+    return BigDecimal.valueOf(this).setScale(2, RoundingMode.HALF_UP).unscaledValue().toLong()
+}
+
+fun Long.centsToAmount(): Double = this / 100.0
+
+/** [amount] rounded to whole cents. */
+fun roundToCents(amount: Double): Double = amount.toCents().centsToAmount()
+
+/**
+ * Distributes exactly [totalCents] over the keys of [rawCents] (unrounded shares, in cents) by the
+ * largest-remainder method: every key gets the floor of its share, and the cents left over go one
+ * at a time to the largest fractional parts (ties: key iteration order). A negative remainder takes
+ * cents from the smallest fractional parts. Result values always sum to [totalCents].
+ */
+fun <K> allocateCents(totalCents: Long, rawCents: Map<K, Double>): Map<K, Long> {
+    if (rawCents.isEmpty()) return emptyMap()
+    val keys = rawCents.keys.toList()
+    val result = LinkedHashMap<K, Long>()
+    keys.forEach { result[it] = floor(rawCents.getValue(it)).toLong() }
+    var remainder = totalCents - result.values.sum()
+    if (remainder == 0L) return result
+
+    val byFractionDesc = keys.sortedByDescending { rawCents.getValue(it) - result.getValue(it) }
+    val order = if (remainder > 0) byFractionDesc else byFractionDesc.asReversed()
+    val step = if (remainder > 0) 1L else -1L
+    var i = 0
+    while (remainder != 0L) {
+        val key = order[i % order.size]
+        result[key] = result.getValue(key) + step
+        remainder -= step
+        i++
+    }
+    return result
+}
+
+/** [totalCents] split as evenly as possible over [keys]; the first keys get the spare cents. */
+fun <K> splitEvenly(totalCents: Long, keys: List<K>): Map<K, Long> {
+    if (keys.isEmpty()) return emptyMap()
+    val each = totalCents.toDouble() / keys.size
+    return allocateCents(totalCents, keys.associateWith { each })
+}
+
+/** [totalCents] split in proportion to [weights] (weights ≤ 0 are ignored). Empty if no weight is positive. */
+fun <K> allocateByWeight(totalCents: Long, weights: Map<K, Double>): Map<K, Long> {
+    val positive = weights.filterValues { it > 0 }
+    val sum = positive.values.sum()
+    if (sum <= 0) return emptyMap()
+    return allocateCents(totalCents, positive.mapValues { (_, w) -> totalCents * w / sum })
+}
+
+/**
+ * Makes split amounts sum exactly to [amountCents] when they're off only by rounding drift (at most
+ * one cent per split). Anything bigger is a caller bug, not rounding, so it throws.
+ */
+fun <K> reconcileToTotal(amountCents: Long, splitCents: Map<K, Long>): Map<K, Long> {
+    val drift = amountCents - splitCents.values.sum()
+    if (drift == 0L) return splitCents
+    require(splitCents.isNotEmpty() && abs(drift) <= splitCents.size) {
+        "Split amounts must add up to the expense total"
+    }
+    return allocateCents(amountCents, splitCents.mapValues { (_, c) -> c + drift.toDouble() / splitCents.size })
+}
+
+// ── Text ↔ number (locale-independent) ────────────────────────────────────────
+
+/**
+ * Parses user / form text as an amount. Accepts a comma as the decimal separator, because
+ * `KeyboardType.Decimal` shows "," on many locales (de, fr, es, id, pt-BR …).
+ */
+fun parseAmount(text: String): Double? =
+    text.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() }
+
+/**
+ * Filters a keystroke in a decimal text field: digits with at most one separator ("." or "," —
+ * `KeyboardType.Decimal` shows "," on many locales) and [maxDecimals] decimals. Returns the text
+ * **unchanged** if valid, null to reject it. It deliberately doesn't rewrite "," to ".": changing the
+ * text under the keyboard makes the IME resync, which can drop a keystroke typed at that moment.
+ * Values are read with [parseAmount], which accepts either separator.
+ */
+fun sanitizeDecimalInput(text: String, maxDecimals: Int = 2): String? {
+    val pattern = Regex("^\\d*[.,]?\\d{0,$maxDecimals}$")
+    return if (text.isEmpty() || pattern.matches(text)) text else null
+}
+
+/**
+ * An amount as text for an editable field: always "1234.50", never the device locale's "1234,50"
+ * (which `String.format` without a Locale would produce, and which then failed to parse back).
+ */
+fun Double.toAmountInput(): String =
+    BigDecimal.valueOf(this).setScale(2, RoundingMode.HALF_UP).toPlainString()
+
+/** A weight (percentage / quantity) as text without losing precision or adding noise: 60, 1.5, 33.33. */
+fun Double.toWeightInput(): String =
+    BigDecimal.valueOf(this).stripTrailingZeros().toPlainString()

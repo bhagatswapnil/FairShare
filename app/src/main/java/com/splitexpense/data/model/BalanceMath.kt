@@ -25,23 +25,25 @@ fun calculateBalances(
     splits: List<ExpenseSplit>,
     settlements: List<Settlement> = emptyList()
 ): List<MemberBalance> {
-    val net = members.associate { it.id to 0.0 }.toMutableMap()
+    // Summed in whole cents so float noise can't accumulate into phantom balances.
+    val net = members.associate { it.id to 0L }.toMutableMap()
 
     // Only credit/debit members that still exist; orphaned IDs (deleted members) are ignored
     // so that their phantom entries don't corrupt the balances of surviving members.
     expenses.forEach { e ->
-        if (e.paidById in net) net[e.paidById] = net.getValue(e.paidById) + e.amount
+        if (e.paidById in net) net[e.paidById] = net.getValue(e.paidById) + e.amount.toCents()
     }
     splits.forEach { s ->
-        if (s.memberId in net) net[s.memberId] = net.getValue(s.memberId) - s.amount
+        if (s.memberId in net) net[s.memberId] = net.getValue(s.memberId) - s.amount.toCents()
     }
     settlements.forEach { s ->
-        if (s.fromId in net) net[s.fromId] = net.getValue(s.fromId) + s.amount
-        if (s.toId   in net) net[s.toId]   = net.getValue(s.toId)   - s.amount
+        val cents = s.amount.toCents()
+        if (s.fromId in net) net[s.fromId] = net.getValue(s.fromId) + cents
+        if (s.toId   in net) net[s.toId]   = net.getValue(s.toId)   - cents
     }
 
     return members.map { m ->
-        MemberBalance(m.id, m.name, m.avatarColor, net[m.id] ?: 0.0)
+        MemberBalance(m.id, m.name, m.avatarColor, (net[m.id] ?: 0L).centsToAmount())
     }
 }
 
@@ -79,22 +81,25 @@ fun mergeBalancesByAccount(
             memberId    = m.id,
             memberName  = accountNames[accountId] ?: accountMembers.joinToString(" & ") { it.name },
             avatarColor = m.avatarColor,
-            netBalance  = accountMembers.sumOf { balanceById[it.id]?.netBalance ?: 0.0 },
+            netBalance  = accountMembers.sumOf { balanceById[it.id]?.netBalance?.toCents() ?: 0L }.centsToAmount(),
             memberIds   = accountMembers.map { it.id }
         )
     }
 }
 
-/** Greedy max-creditor / max-debtor pairing; 0.01 epsilon; loop bounded at N². */
+/**
+ * Greedy max-creditor / max-debtor pairing, in whole cents (every transaction amount is an exact
+ * cent value, and nothing is hidden behind an epsilon). Loop bounded at N².
+ */
 fun simplifyDebts(balances: List<MemberBalance>): List<DebtTransaction> {
-    val net = balances.map { it.memberId to it.netBalance }.toMutableList()
+    val net = balances.map { it.memberId to it.netBalance.toCents() }.toMutableList()
     val memberName = balances.associate { it.memberId to it.memberName }
     val transactions = mutableListOf<DebtTransaction>()
 
     repeat(net.size * net.size) {
         val creditor = net.maxByOrNull { it.second } ?: return transactions
         val debtor   = net.minByOrNull { it.second } ?: return transactions
-        if (creditor.second < 0.01 || debtor.second > -0.01) return transactions
+        if (creditor.second <= 0L || debtor.second >= 0L) return transactions
 
         val amount = minOf(creditor.second, -debtor.second)
         transactions += DebtTransaction(
@@ -102,7 +107,7 @@ fun simplifyDebts(balances: List<MemberBalance>): List<DebtTransaction> {
             memberName[debtor.first]   ?: "",
             creditor.first,
             memberName[creditor.first] ?: "",
-            amount
+            amount.centsToAmount()
         )
 
         val ci = net.indexOfFirst { it.first == creditor.first }

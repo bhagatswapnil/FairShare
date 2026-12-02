@@ -8,9 +8,6 @@ import kotlinx.coroutines.flow.Flow
 interface ExpenseItemDao {
 
     @Query("SELECT * FROM expense_items WHERE expenseId = :expenseId ORDER BY rowid ASC")
-    fun getItemsForExpense(expenseId: String): Flow<List<ExpenseItem>>
-
-    @Query("SELECT * FROM expense_items WHERE expenseId = :expenseId ORDER BY rowid ASC")
     suspend fun getItemsForExpenseOnce(expenseId: String): List<ExpenseItem>
 
     @Query("""

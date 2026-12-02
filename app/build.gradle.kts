@@ -22,7 +22,6 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0"
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
@@ -41,7 +40,10 @@ android {
             if (localProps.getProperty("RELEASE_STORE_FILE") != null) {
                 signingConfig = signingConfigs.getByName("release")
             }
-            isMinifyEnabled = false
+            // R8: strips unused code — notably the thousands of unused Material Icons Extended
+            // icons — and unused resources. Cuts the release APK from ~12 MB to a few MB.
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
@@ -54,6 +56,10 @@ android {
     }
     buildFeatures {
         compose = true
+    }
+    testOptions {
+        // Robolectric (JVM tests that need a real Android SQLite / Context — the DB migration tests)
+        unitTests.isIncludeAndroidResources = true
     }
 
     // Rename output APK: FairShare-v1.0-debug.apk / FairShare-v1.0-release.apk
@@ -68,6 +74,12 @@ android {
     }
 }
 
+// Room writes each DB version's schema to app/schemas/ (checked in) — the reference the migration
+// tests and future migrations are validated against.
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
+
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
@@ -79,7 +91,6 @@ dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.ui)
     implementation(libs.androidx.ui.graphics)
-    implementation(libs.androidx.ui.tooling.preview)
     implementation(libs.androidx.material3)
     implementation(libs.androidx.material.icons.extended)
     implementation(libs.androidx.compose.animation)
@@ -94,7 +105,11 @@ dependencies {
     implementation(libs.okhttp)
 
     debugImplementation(libs.androidx.ui.tooling)
-    debugImplementation(libs.androidx.ui.test.manifest)
 
     testImplementation("junit:junit:4.13.2")
+    // Real org.json for JVM unit tests (Android's copy is a stub off-device) — form snapshot codecs.
+    testImplementation("org.json:json:20240303")
+    // DB migration tests: real SQLite + Context on the JVM.
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("androidx.test:core-ktx:1.6.1")
 }

@@ -1,5 +1,7 @@
 package com.splitexpense.ui.screens.expense
 
+import com.splitexpense.ui.screens.ItemFormState
+import com.splitexpense.ui.screens.withProportionalAdjustments
 import androidx.lifecycle.*
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.viewmodel.initializer
@@ -10,8 +12,21 @@ import com.splitexpense.data.db.entity.Expense
 import com.splitexpense.data.db.entity.ItemSplitMode
 import com.splitexpense.data.db.entity.Member
 import com.splitexpense.data.db.entity.SplitType
+import com.splitexpense.data.model.SplittableItem
+import com.splitexpense.data.model.allocateByWeight
+import com.splitexpense.data.model.findMe
+import com.splitexpense.data.model.centsToAmount
+import com.splitexpense.data.model.hasShareholders
+import com.splitexpense.data.model.parseAmount
+import com.splitexpense.data.model.splitEvenly
+import com.splitexpense.data.model.toAmountInput
+import com.splitexpense.data.model.toCents
+import com.splitexpense.data.model.toWeightInput
+import com.splitexpense.data.model.proportionalAdjustmentWeights
 import com.splitexpense.data.repository.BillItemData
 import com.splitexpense.data.repository.ExpenseRepository
+import com.splitexpense.ui.screens.decodeAddExpenseForm
+import com.splitexpense.ui.screens.encodeAddExpenseForm
 import com.splitexpense.util.AppSettingsManager
 import com.splitexpense.util.currencySymbolFor
 import kotlinx.coroutines.async
@@ -20,30 +35,6 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.util.UUID
 
-/** A single editable line-item in the expense form. */
-data class ExpenseItemState(
-    val id: String = UUID.randomUUID().toString(),
-    val name: String = "",
-    /** EQUAL/PERCENTAGE: total amount. QUANTITY: unit price (total = unitPrice × totalQty). */
-    val amount: String = "",
-    val splitMode: ItemSplitMode = ItemSplitMode.EQUAL,
-    val assignedMemberIds: Set<String> = emptySet(),      // used only in EQUAL mode
-    val memberWeights: Map<String, String> = emptyMap(),  // PERCENTAGE → pct string; QUANTITY → qty string
-    /** When true the item amount is treated as negative (discount / offer reduction). */
-    val isDiscount: Boolean = false
-) {
-    val parsedAmount: Double get() {
-        val raw = when (splitMode) {
-            ItemSplitMode.EQUAL, ItemSplitMode.PERCENTAGE -> amount.toDoubleOrNull() ?: 0.0
-            ItemSplitMode.QUANTITY -> {
-                val unit = amount.toDoubleOrNull() ?: 0.0
-                val totalQty = memberWeights.values.sumOf { it.toDoubleOrNull() ?: 0.0 }
-                unit * totalQty
-            }
-        }
-        return if (isDiscount) -raw else raw
-    }
-}
 
 data class AddExpenseUiState(
     val members: List<Member> = emptyList(),
@@ -51,11 +42,18 @@ data class AddExpenseUiState(
     val amount: String = "",
     val paidById: String = "",
     val category: Category = Category.OTHER,
+    /** When the expense happened (epoch ms). Defaults to now; edit mode loads the stored date. */
+    val date: Long = System.currentTimeMillis(),
     val splitType: SplitType = SplitType.EQUAL,
     val selectedMemberIds: Set<String> = emptySet(),
     val customSplits: Map<String, String> = emptyMap(),
     /** Non-empty when the user is working with an itemised bill. */
-    val expenseItems: List<ExpenseItemState> = emptyList(),
+    val expenseItems: List<ItemFormState> = emptyList(),
+    /**
+     * When true, adjustment items (tax / fees / discounts / round-off) are split in proportion to
+     * each member's share of the regular items; when false they use their own split (equal by default).
+     */
+    val splitAdjustmentsProportionally: Boolean = true,
     /** The owning group's currency symbol (e.g. "₹", "$"). Defaults to "₹" until loaded. */
     val currencySymbol: String = "₹",
     /** True in edit mode until the expense + splits + items are loaded from the DB. */
@@ -66,13 +64,27 @@ data class AddExpenseUiState(
 ) {
     /** Computed total when items drive the expense; ignored when items are empty. */
     val itemsTotal: Double get() = expenseItems.sumOf { it.parsedAmount }
+
+    /** True when adjustment items will be split proportionally on save. */
+    val isProportionalActive: Boolean get() =
+        splitAdjustmentsProportionally && expenseItems.any { it.isAdjustment }
+
+    /**
+     * Items as they will be saved. With proportional mode on, each adjustment item becomes a
+     * PERCENTAGE item weighted by every member's share of the regular items (see
+     * [proportionalAdjustmentWeights]); falls back to the item's own split if there's no base.
+     */
+    fun effectiveItems(allMemberIds: List<String>): List<ItemFormState> =
+        if (!isProportionalActive) expenseItems else expenseItems.withProportionalAdjustments(allMemberIds)
 }
 
 class AddExpenseViewModel(
     private val repository: ExpenseRepository,
     private val groupId: String,
     private val appSettingsManager: AppSettingsManager,
-    private val expenseId: String? = null   // non-null → edit mode
+    private val expenseId: String? = null,  // non-null → edit mode
+    /** Holds a JSON snapshot of the form so it survives the process being killed in the background. */
+    private val savedStateHandle: SavedStateHandle = SavedStateHandle()
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(
@@ -101,7 +113,40 @@ class AddExpenseViewModel(
      */
     private val pendingItemDeletes = mutableSetOf<String>()
 
+    /** Form snapshot right after edit-mode load; [hasUnsavedChanges] compares against it. */
+    private var loadedSnapshot: String? = savedStateHandle[KEY_LOADED]
+
+    /** True when leaving now would throw away something the user typed (drives "Discard changes?"). */
+    fun hasUnsavedChanges(): Boolean {
+        val s = _state.value
+        if (s.saved || s.isInitializing) return false
+        return if (isEditing) {
+            loadedSnapshot?.let { it != encodeAddExpenseForm(s) } ?: false
+        } else {
+            s.description.isNotBlank() || s.amount.isNotBlank() || s.expenseItems.isNotEmpty() ||
+                s.customSplits.values.any { it.isNotBlank() }
+        }
+    }
+
+
     init {
+        // Restore a form the system killed mid-edit, before anything else touches the state.
+        val restored = savedStateHandle.get<String>(KEY_FORM)?.let { decodeAddExpenseForm(it, _state.value) }
+        if (restored != null) {
+            _state.value = restored.state.copy(isInitializing = false)
+            originalItemIds = restored.originalItemIds
+            pendingItemDeletes.addAll(restored.pendingItemDeletes)
+        }
+
+        // Keep the snapshot current. Skipped while loading (an empty form must never overwrite it).
+        viewModelScope.launch {
+            _state
+                .filter { !it.isInitializing && !it.saved }
+                .map { encodeAddExpenseForm(it, originalItemIds, pendingItemDeletes) }
+                .distinctUntilChanged()
+                .collect { savedStateHandle[KEY_FORM] = it }
+        }
+
         viewModelScope.launch {
             // 0. Load the app-wide currency symbol so amount fields render the right prefix.
             appSettingsManager.currencyCode.collect { code ->
@@ -115,7 +160,10 @@ class AddExpenseViewModel(
                 _state.update { cur ->
                     cur.copy(
                         members = members,
-                        paidById = if (cur.paidById.isEmpty() && members.isNotEmpty()) members.first().id else cur.paidById,
+                        // New expenses default to "you" as the payer when your name matches a member.
+                        paidById = if (cur.paidById.isEmpty() && members.isNotEmpty())
+                            (findMe(members, appSettingsManager.myName.value) ?: members.first()).id
+                        else cur.paidById,
                         selectedMemberIds = if (!isEditing && cur.selectedMemberIds.isEmpty())
                             members.map { it.id }.toSet()
                         else
@@ -137,6 +185,8 @@ class AddExpenseViewModel(
                     return@launch
                 }
                 originalExpense = expense
+                // Restored after process death: the form already holds the user's edits — keep them.
+                if (restored != null) return@launch
 
                 // Run splits and (conditionally) items in parallel — items query skipped
                 // entirely for non-itemised expenses thanks to the isItemised flag.
@@ -144,14 +194,18 @@ class AddExpenseViewModel(
                 val itemsDeferred  = if (expense.isItemised) {
                     async { repository.getItemsForExpenseOnce(expenseId) }
                 } else null
+                val sharesDeferred = if (expense.isItemised) {
+                    async { repository.getItemSharesForExpenseOnce(expenseId) }
+                } else null
 
                 val splits = splitsDeferred.await()
                 val items  = itemsDeferred?.await() ?: emptyList()
+                val sharesByItem = (sharesDeferred?.await() ?: emptyList()).groupBy { it.itemId }
 
                 val splitMap: Map<String, String> = when (expense.splitType) {
                     SplitType.EQUAL      -> emptyMap()
-                    SplitType.PERCENTAGE -> splits.associate { it.memberId to "%.2f".format(it.percentage) }
-                    SplitType.AMOUNT     -> splits.associate { it.memberId to "%.2f".format(it.amount) }
+                    SplitType.PERCENTAGE -> splits.associate { it.memberId to roundPercent(it.percentage).toWeightInput() }
+                    SplitType.AMOUNT     -> splits.associate { it.memberId to it.amount.toAmountInput() }
                 }
 
                 val itemStates = items.map { item ->
@@ -160,32 +214,44 @@ class AddExpenseViewModel(
                     val absAmount = Math.abs(item.amount)
                     when (mode) {
                         ItemSplitMode.EQUAL -> {
-                            val ids = try {
-                                val arr = org.json.JSONArray(item.assignedMemberIds)
-                                (0 until arr.length()).map { arr.getString(it) }.toSet()
-                            } catch (_: Exception) { emptySet<String>() }
-                            ExpenseItemState(id = item.id, name = item.name,
-                                amount = "%.2f".format(absAmount),
-                                splitMode = mode, assignedMemberIds = ids, isDiscount = isDiscount)
+                            val ids = sharesByItem[item.id].orEmpty().map { it.memberId }.toSet()
+                            ItemFormState(id = item.id, name = item.name,
+                                amount = absAmount.toAmountInput(),
+                                splitMode = mode, assignedMemberIds = ids, isDiscount = isDiscount,
+                                isAdjustment = item.isAdjustment)
                         }
                         ItemSplitMode.PERCENTAGE, ItemSplitMode.QUANTITY -> {
-                            val weights = try {
-                                val arr = org.json.JSONArray(item.assignedMemberIds)
-                                (0 until arr.length()).associate { i ->
-                                    val obj = arr.getJSONObject(i)
-                                    obj.getString("id") to "%.2f".format(obj.getDouble("w"))
-                                }
-                            } catch (_: Exception) { emptyMap() }
-                            // QUANTITY mode stores total in DB; convert back to unit price
-                            val displayAmt = if (mode == ItemSplitMode.QUANTITY) {
-                                val totalQty = weights.values.sumOf { it.toDoubleOrNull() ?: 0.0 }
-                                if (totalQty > 0) "%.2f".format(absAmount / totalQty)
-                                else "%.2f".format(absAmount)
-                            } else "%.2f".format(absAmount)
-                            ExpenseItemState(id = item.id, name = item.name,
-                                amount = displayAmt, splitMode = mode, memberWeights = weights, isDiscount = isDiscount)
+                            val weights = sharesByItem[item.id].orEmpty()
+                                .associate { it.memberId to it.weight.toWeightInput() }
+                            // QUANTITY mode stores the total in the DB; the form edits the unit price.
+                            // Keep the exact total too, so an unedited row saves back unchanged.
+                            val totalQty = weights.values.sumOf { parseAmount(it) ?: 0.0 }
+                            val isQty = mode == ItemSplitMode.QUANTITY && totalQty > 0
+                            val displayAmt = if (isQty) absAmount / totalQty else absAmount
+                            ItemFormState(id = item.id, name = item.name,
+                                amount = displayAmt.toAmountInput(), splitMode = mode, memberWeights = weights,
+                                isDiscount = isDiscount, isAdjustment = item.isAdjustment,
+                                loadedTotal = if (isQty) absAmount else null)
                         }
                     }
+                }
+
+                // Adjustment rows saved proportionally are stored as PERCENTAGE. Infer the toggle from
+                // that (all-EQUAL adjustments ⇒ it was off) and, when on, reset those rows to the
+                // default equal split so their weights are re-derived from the current items and
+                // switching the toggle off really means "split equally".
+                val adjustments = itemStates.filter { it.isAdjustment }
+                val proportional = adjustments.isEmpty() ||
+                    adjustments.any { it.splitMode == ItemSplitMode.PERCENTAGE }
+                val loadedItems = if (!proportional) itemStates else itemStates.map { st ->
+                    if (!st.isAdjustment) st
+                    else st.copy(
+                        amount            = Math.abs(st.parsedAmount).toAmountInput(),
+                        splitMode         = ItemSplitMode.EQUAL,
+                        assignedMemberIds = emptySet(),
+                        memberWeights     = emptyMap(),
+                        loadedTotal       = null
+                    )
                 }
 
                 // Remember which item IDs came from the DB so onRemoveItem can
@@ -202,16 +268,19 @@ class AddExpenseViewModel(
                 _state.update { cur ->
                     cur.copy(
                         description       = expense.description,
-                        amount            = "%.2f".format(expense.amount),
+                        amount            = expense.amount.toAmountInput(),
                         paidById          = expense.paidById,
                         category          = expense.category,
+                        date              = expense.date,
                         splitType         = expense.splitType,
                         selectedMemberIds = splits.map { it.memberId }.toSet(),
                         customSplits      = splitMap,
-                        expenseItems      = itemStates,
+                        expenseItems      = loadedItems,
+                        splitAdjustmentsProportionally = proportional,
                         isInitializing    = false
                     )
                 }
+                loadedSnapshot = encodeAddExpenseForm(_state.value).also { savedStateHandle[KEY_LOADED] = it }
             }
         }
     }
@@ -221,8 +290,12 @@ class AddExpenseViewModel(
     fun onDescriptionChange(v: String) = _state.update { it.copy(description = v, error = null) }
     fun onAmountChange(v: String)      = _state.update { it.copy(amount = v, error = null) }
     fun onItemDiscountToggle(index: Int) = updateItem(index) { it.copy(isDiscount = !it.isDiscount) }
+    fun onItemAdjustmentToggle(index: Int) = updateItem(index) { it.copy(isAdjustment = !it.isAdjustment) }
+    fun onToggleProportionalAdjustments() =
+        _state.update { it.copy(splitAdjustmentsProportionally = !it.splitAdjustmentsProportionally, error = null) }
     fun onPaidByChange(id: String)     = _state.update { it.copy(paidById = id) }
     fun onCategoryChange(c: Category)  = _state.update { it.copy(category = c) }
+    fun onDateChange(date: Long)       = _state.update { it.copy(date = date) }
     fun onSplitTypeChange(t: SplitType) = _state.update { it.copy(splitType = t, customSplits = emptyMap()) }
 
     fun onMemberToggle(memberId: String) {
@@ -240,7 +313,7 @@ class AddExpenseViewModel(
     // ── Bill-item actions ──────────────────────────────────────────────────────
 
     fun onAddItem() = _state.update {
-        it.copy(expenseItems = it.expenseItems + ExpenseItemState(), error = null)
+        it.copy(expenseItems = it.expenseItems + ItemFormState(), error = null)
     }
 
     fun onRemoveItem(index: Int) {
@@ -260,13 +333,13 @@ class AddExpenseViewModel(
                 expenseItems = newItems,
                 // When the last item is removed, switch back to standard mode and
                 // pre-fill the amount so the user doesn't land on an empty field.
-                amount = if (newItems.isEmpty()) "%.2f".format(prevTotal) else s.amount
+                amount = if (newItems.isEmpty()) prevTotal.toAmountInput() else s.amount
             )
         }
     }
 
     fun onItemNameChange(index: Int, name: String)   = updateItem(index) { it.copy(name = name) }
-    fun onItemAmountChange(index: Int, amt: String)  = updateItem(index) { it.copy(amount = amt) }
+    fun onItemAmountChange(index: Int, amt: String)  = updateItem(index) { it.copy(amount = amt, loadedTotal = null) }
 
     fun onItemToggleMember(itemIndex: Int, memberId: String) = updateItem(itemIndex) { item ->
         val set = item.assignedMemberIds.toMutableSet()
@@ -275,14 +348,14 @@ class AddExpenseViewModel(
     }
 
     fun onItemSplitModeChange(itemIndex: Int, mode: ItemSplitMode) = updateItem(itemIndex) {
-        it.copy(splitMode = mode, assignedMemberIds = emptySet(), memberWeights = emptyMap())
+        it.copy(splitMode = mode, assignedMemberIds = emptySet(), memberWeights = emptyMap(), loadedTotal = null)
     }
 
     fun onItemWeightChange(itemIndex: Int, memberId: String, value: String) = updateItem(itemIndex) { item ->
-        item.copy(memberWeights = item.memberWeights + (memberId to value))
+        item.copy(memberWeights = item.memberWeights + (memberId to value), loadedTotal = null)
     }
 
-    private fun updateItem(index: Int, transform: (ExpenseItemState) -> ExpenseItemState) {
+    private fun updateItem(index: Int, transform: (ItemFormState) -> ItemFormState) {
         _state.update { s ->
             val list = s.expenseItems.toMutableList()
             if (index in list.indices) list[index] = transform(list[index])
@@ -315,6 +388,10 @@ class AddExpenseViewModel(
             if (s.expenseItems.any { Math.abs(it.parsedAmount) < 0.01 }) {
                 _state.update { it.copy(error = "All item amounts must be non-zero") }; return
             }
+            val memberIds = s.members.map { it.id }
+            s.expenseItems.firstOrNull { !it.hasShareholders(memberIds) }?.let { item ->
+                _state.update { it.copy(error = "Assign at least one person to \"${item.name.trim()}\"") }; return
+            }
             val total = s.itemsTotal
             if (Math.abs(total) < 0.01) {
                 _state.update { it.copy(error = "Total must be non-zero") }; return
@@ -325,14 +402,15 @@ class AddExpenseViewModel(
                 val allMemberIds = s.members.map { it.id }
                 // Carry each item's stable ID so the repository can upsert by ID
                 // instead of wiping the entire set and re-inserting.
-                val billItems = s.expenseItems.map { item ->
+                val billItems = s.effectiveItems(allMemberIds).map { item ->
                     BillItemData(
                         id                = item.id,
                         name              = item.name.trim().ifBlank { "Item" },
                         amount            = item.parsedAmount,
                         assignedMemberIds = item.assignedMemberIds.toList(),
                         splitMode         = item.splitMode,
-                        memberWeights     = item.memberWeights.mapValues { (_, v) -> v.toDoubleOrNull() ?: 0.0 }
+                        memberWeights     = item.memberWeights.mapValues { (_, v) -> parseAmount(v) ?: 0.0 },
+                        isAdjustment      = item.isAdjustment
                     )
                 }
                 // Snapshot and clear the pending deletes before the suspend call so a
@@ -345,7 +423,8 @@ class AddExpenseViewModel(
                             expense        = originalExpense!!.copy(
                                 description = s.description.trim(),
                                 paidById    = s.paidById,
-                                category    = s.category
+                                category    = s.category,
+                                date        = s.date
                             ),
                             items          = billItems,
                             deletedItemIds = toDelete,
@@ -358,7 +437,8 @@ class AddExpenseViewModel(
                             paidById     = s.paidById,
                             category     = s.category,
                             items        = billItems,
-                            allMemberIds = allMemberIds
+                            allMemberIds = allMemberIds,
+                            date         = s.date
                         )
                     }
                 }.fold(
@@ -372,51 +452,58 @@ class AddExpenseViewModel(
             }
         } else {
             // ── Standard save ──────────────────────────────────────────────────
-            val totalAmount = s.amount.toDoubleOrNull() ?: run {
+            val totalAmount = parseAmount(s.amount) ?: run {
                 _state.update { it.copy(error = "Enter a valid amount") }; return
             }
-            if (totalAmount <= 0.0) {
+            val totalCents = totalAmount.toCents()
+            if (totalCents <= 0L) {
                 _state.update { it.copy(error = "Amount must be greater than zero") }; return
             }
-            val finalAmount = totalAmount
-            if (s.selectedMemberIds.isEmpty()) {
+            val finalAmount = totalCents.centsToAmount()
+            // Member order (not selection order) decides who gets a spare cent — deterministic.
+            val selected = s.members.map { it.id }.filter { it in s.selectedMemberIds }
+            if (selected.isEmpty()) {
                 _state.update { it.copy(error = "Select at least one member") }; return
             }
+            fun fmt(cents: Long) = "${s.currencySymbol}${cents.centsToAmount().toAmountInput()}"
 
-            val splits: List<Pair<String, Double>> = when (s.splitType) {
-                SplitType.EQUAL -> {
-                    val share = finalAmount / s.selectedMemberIds.size
-                    s.selectedMemberIds.map { it to share }
-                }
+            // Every path produces whole cents that sum exactly to totalCents.
+            val splitCents: Map<String, Long> = when (s.splitType) {
+                SplitType.EQUAL -> splitEvenly(totalCents, selected)
                 SplitType.PERCENTAGE -> {
-                    val sumPct = s.selectedMemberIds.sumOf { s.customSplits[it]?.toDoubleOrNull() ?: 0.0 }
+                    val pcts = selected.associateWith { parseAmount(s.customSplits[it] ?: "") ?: 0.0 }
+                    val sumPct = pcts.values.sum()
                     if (Math.abs(sumPct - 100.0) > 0.01) {
-                        _state.update { it.copy(error = "Percentages must sum to 100 (currently ${"%.1f".format(sumPct)})") }
+                        _state.update { it.copy(error = "Percentages must sum to 100 (currently ${roundPercent(sumPct).toWeightInput()})") }
                         return
                     }
-                    val amounts = s.selectedMemberIds.map { id ->
-                        id to finalAmount * (s.customSplits[id]?.toDoubleOrNull() ?: 0.0) / 100.0
+                    if (pcts.values.any { it <= 0.0 }) {
+                        _state.update { it.copy(error = "Enter a percentage for every selected member") }; return
                     }
-                    if (amounts.any { Math.abs(it.second) < 0.01 }) {
-                        _state.update { it.copy(error = "Each member's computed share must be at least ${s.currencySymbol}0.01") }
+                    val cents = allocateByWeight(totalCents, pcts)
+                    if (cents.values.any { it < 1 }) {
+                        _state.update { it.copy(error = "Each member's computed share must be at least ${fmt(1)}") }
                         return
                     }
-                    amounts
+                    cents
                 }
                 SplitType.AMOUNT -> {
-                    val pairs = s.selectedMemberIds.map { id -> id to (s.customSplits[id]?.toDoubleOrNull() ?: 0.0) }
-                    if (pairs.any { it.second < 0.01 }) {
-                        _state.update { it.copy(error = "Each member's share must be at least ${s.currencySymbol}0.01") }
+                    val cents = selected.associateWith { id ->
+                        parseAmount(s.customSplits[id] ?: "")?.takeIf { it > 0 }?.toCents() ?: 0L
+                    }
+                    if (cents.values.any { it < 1 }) {
+                        _state.update { it.copy(error = "Each member's share must be at least ${fmt(1)}") }
                         return
                     }
-                    val sumAmt = pairs.sumOf { it.second }
-                    if (Math.abs(sumAmt - totalAmount) > 0.01) {
-                        _state.update { it.copy(error = "Amounts must sum to ${s.currencySymbol}${"%.2f".format(totalAmount)} (currently ${s.currencySymbol}${"%.2f".format(sumAmt)})") }
+                    val sumCents = cents.values.sum()
+                    if (sumCents != totalCents) {
+                        _state.update { it.copy(error = "Amounts must sum to ${fmt(totalCents)} (currently ${fmt(sumCents)})") }
                         return
                     }
-                    pairs
+                    cents
                 }
             }
+            val splits = splitCents.map { (id, c) -> id to c.centsToAmount() }
 
             _state.update { it.copy(isLoading = true, error = null) }
             viewModelScope.launch {
@@ -428,14 +515,15 @@ class AddExpenseViewModel(
                                 amount      = finalAmount,
                                 paidById    = s.paidById,
                                 category    = s.category,
-                                splitType   = s.splitType
+                                splitType   = s.splitType,
+                                date        = s.date
                             ),
                             splits = splits
                         )
                     } else {
                         repository.addExpense(
                             groupId, s.description.trim(), finalAmount,
-                            s.paidById, s.category, s.splitType, splits
+                            s.paidById, s.category, s.splitType, splits, s.date
                         )
                     }
                 }.fold(
@@ -451,7 +539,7 @@ class AddExpenseViewModel(
             viewModelFactory {
                 initializer {
                     val app = checkNotNull(this[APPLICATION_KEY]) as SplitExpenseApplication
-                    AddExpenseViewModel(app.repository, groupId, app.appSettingsManager, expenseId)
+                    AddExpenseViewModel(app.repository, groupId, app.appSettingsManager, expenseId, createSavedStateHandle())
                 }
             }
 
@@ -460,5 +548,9 @@ class AddExpenseViewModel(
          * Prevents a sub-frame flash on fast devices where DB reads finish almost instantly.
          */
         private const val MIN_INIT_MS = 300L
+        private const val KEY_FORM = "add_expense_form"
+        private const val KEY_LOADED = "add_expense_loaded"
+
+        private fun roundPercent(p: Double) = Math.round(p * 100) / 100.0
     }
 }
