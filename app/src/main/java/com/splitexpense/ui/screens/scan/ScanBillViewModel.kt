@@ -182,6 +182,9 @@ class ScanBillViewModel(
     }
 
     /** Called by the setup panel once Google has accepted [key]; reveals the camera buttons. */
+    /** The stored Gemini key, for the "Change key" dialog on the capture screen. */
+    fun currentApiKey(): String = apiKeyManager.getKey()
+
     fun saveApiKey(key: String) {
         apiKeyManager.setKey(key)
         _state.update { it.copy(hasApiKey = key.isNotBlank(), error = null) }

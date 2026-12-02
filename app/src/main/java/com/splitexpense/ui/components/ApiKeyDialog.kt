@@ -1,19 +1,14 @@
 package com.splitexpense.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -83,111 +78,105 @@ fun ApiKeyForm(
         }
     }
 
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SetupStep(1, "Open Google AI Studio and sign in with your Google account")
             SetupStep(2, "Tap \"Create API key\" and copy it")
             SetupStep(3, "Come back here and paste it below")
         }
 
-        OutlinedButton(
+        FilledTonalButton(
             onClick = {
                 runCatching { uriHandler.openUri(GeminiService.API_KEY_URL) }
                     .onFailure { error = "Couldn't open a browser. Visit ${GeminiService.API_KEY_URL.removePrefix("https://")} on any device." }
             },
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = NeonGreen),
-            border = BorderStroke(1.dp, NeonGreen.copy(alpha = 0.5f))
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            shape = ShapeFull,
+            colors = ButtonDefaults.filledTonalButtonColors(
+                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+            )
         ) {
-            Text("Get a free key", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
+            Text("Get a free key", style = MaterialTheme.typography.labelLarge)
             Spacer(Modifier.width(8.dp))
-            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+            Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = "opens in browser", modifier = Modifier.size(18.dp))
         }
 
         OutlinedTextField(
             value = field,
             onValueChange = { field = it; error = null },
-            label = { Text("API key", style = MaterialTheme.typography.bodySmall) },
-            placeholder = { Text("Paste your key", color = Text3, style = MaterialTheme.typography.bodySmall) },
+            label = { Text("API key") },
+            placeholder = { Text("Paste your key") },
             singleLine = true,
             enabled = !checking,
             isError = error != null,
             visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
             keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { verifyAndSave() }),
+            textStyle = MonoAmount.copy(fontWeight = FontWeight.Normal),
             trailingIcon = {
                 Row {
                     IconButton(onClick = {
                         clipboard.getText()?.text?.let { pasted -> setKey(cleanApiKey(pasted)); error = null }
                     }) {
-                        Icon(Icons.Filled.ContentPaste, contentDescription = "Paste key", tint = Text2)
+                        Icon(Icons.Outlined.ContentPaste, contentDescription = "Paste key")
                     }
                     IconButton(onClick = { showKey = !showKey }) {
                         Icon(
-                            if (showKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                            contentDescription = if (showKey) "Hide key" else "Show key",
-                            tint = Text3
+                            if (showKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                            contentDescription = if (showKey) "Hide key" else "Show key"
                         )
                     }
                 }
             },
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor   = NeonGreen,
-                unfocusedBorderColor = Border,
-                focusedLabelColor    = NeonGreen,
-                unfocusedLabelColor  = Text3,
-                cursorColor          = NeonGreen,
-                focusedTextColor     = Text1,
-                unfocusedTextColor   = Text1,
-                disabledTextColor    = Text2,
-                errorBorderColor     = NeonRed,
-                errorLabelColor      = NeonRed
-            ),
+            shape = ShapeDefault,
+            colors = fsFieldColors(),
             modifier = Modifier.fillMaxWidth()
         )
 
-        error?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall, color = NeonRed)
-        }
+        error?.let { MessageBanner(it, MaterialTheme.fs.expense, Icons.Outlined.ErrorOutline) }
 
         Button(
             onClick = ::verifyAndSave,
             enabled = key.isNotBlank() && !checking,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            shape = RoundedCornerShape(12.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = NeonGreen, contentColor = Bg,
-                disabledContainerColor = Surface3, disabledContentColor = Text3
-            )
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            shape = ShapeFull
         ) {
             if (checking) {
-                CircularProgressIndicator(color = Text2, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                CircularProgressIndicator(color = MaterialTheme.colorScheme.onSurfaceVariant, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(10.dp))
-                Text("Checking key…", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                Text("Checking key…", style = MaterialTheme.typography.labelLarge)
             } else {
-                Text("Verify & save", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                Icon(Icons.Outlined.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Verify & save", style = MaterialTheme.typography.labelLarge)
             }
         }
 
-        Text(
-            "Saved on this phone. You can change it later from Home ⋮ → Gemini API Key.",
-            style = MaterialTheme.typography.bodySmall,
-            color = Text3
-        )
+        // Privacy note
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Icon(Icons.Outlined.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp))
+            Text(
+                "Your key stays on this phone and is only sent to Google, to read the receipts you scan. " +
+                    "Change it any time from Home ⋮ → Gemini API key.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 
 @Composable
 private fun SetupStep(number: Int, text: String) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Box(
-            modifier = Modifier.size(22.dp).background(NeonGreenDim, CircleShape),
+            modifier = Modifier.size(28.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
             contentAlignment = Alignment.Center
         ) {
-            Text("$number", style = MaterialTheme.typography.labelMedium, color = NeonGreen, fontWeight = FontWeight.Bold)
+            Text("$number", style = MonoCaption.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onPrimaryContainer)
         }
-        Text(text, style = MaterialTheme.typography.bodyMedium, color = Text2)
+        Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
     }
 }
 
@@ -203,28 +192,20 @@ fun ApiKeyDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor   = Surface2,
-        shape            = RoundedCornerShape(16.dp),
-        icon  = { Icon(Icons.Filled.Key, contentDescription = null, tint = NeonGreen) },
-        title = {
-            Text("Gemini API Key", color = Text1, fontWeight = FontWeight.Bold,
-                style = MaterialTheme.typography.titleMedium)
-        },
+        icon  = { Icon(Icons.Outlined.Key, contentDescription = null) },
+        title = { Text("Gemini API key") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 Text(
                     "Bill scanning uses Google's Gemini AI. It's free, but each person needs their own key.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Text2
+                    style = MaterialTheme.typography.bodyMedium
                 )
                 ApiKeyForm(initialKey = currentKey, onSaved = onSave)
             }
         },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = Text3) }
-        }
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
