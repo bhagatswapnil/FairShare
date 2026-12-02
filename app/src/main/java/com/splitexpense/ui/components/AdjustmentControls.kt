@@ -33,7 +33,7 @@ fun ProportionalAdjustmentsToggle(
             .background(if (checked) pending.container else MaterialTheme.colorScheme.surfaceContainerHigh)
             // One checkbox for TalkBack (label + state), not a row plus a separate checkbox.
             .toggleable(value = checked, role = Role.Checkbox, onValueChange = { onToggle() })
-            .padding(horizontal = 4.dp, vertical = 8.dp),
+            .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         val fg = if (checked) pending.onContainer else MaterialTheme.colorScheme.onSurface
@@ -49,7 +49,7 @@ fun ProportionalAdjustmentsToggle(
         )
         Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text("Split tax, charges & discounts proportionally",
-                style = MaterialTheme.typography.titleSmall, color = fg)
+                style = MaterialTheme.typography.labelLarge, color = fg)
             Text(
                 when {
                     !checked -> "Off: split equally among everyone (or as set on each line)"
@@ -63,44 +63,17 @@ fun ProportionalAdjustmentsToggle(
     }
 }
 
-/** Per-row "Tax, fee or discount" checkbox, shown while proportional mode is on. */
-@Composable
-fun AdjustmentCheckbox(checked: Boolean, onToggle: () -> Unit) {
-    val pending = MaterialTheme.fs.pending
-    Row(
-        modifier = Modifier
-            .clip(ShapeDefault)
-            .toggleable(value = checked, role = Role.Checkbox, onValueChange = { onToggle() })
-            .heightIn(min = MinTouchTarget)
-            .padding(end = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Checkbox(
-            checked = checked,
-            onCheckedChange = null,
-            colors = CheckboxDefaults.colors(
-                checkedColor = pending.color,
-                checkmarkColor = pending.onColor,
-                uncheckedColor = MaterialTheme.colorScheme.onSurfaceVariant
-            ),
-            modifier = Modifier.padding(horizontal = 12.dp)
-        )
-        Text("Tax, fee or discount", style = MaterialTheme.typography.labelLarge,
-            color = if (checked) pending.color else MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
 /** Replaces a row's split controls when it's split proportionally. */
 @Composable
 fun ProportionalSplitNote() {
     val pending = MaterialTheme.fs.pending
     Row(
-        Modifier.fillMaxWidth().clip(ShapeDefault).background(pending.container).padding(horizontal = 12.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().clip(ShapeDefault).background(pending.container).padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Icon(Icons.Outlined.DonutSmall, contentDescription = null, tint = pending.onContainer, modifier = Modifier.size(18.dp))
+        Icon(Icons.Outlined.DonutSmall, contentDescription = null, tint = pending.onContainer, modifier = Modifier.size(16.dp))
         Text("Split in proportion to each person's items",
-            style = MaterialTheme.typography.bodySmall, color = pending.onContainer)
+            style = MaterialTheme.typography.labelMedium, color = pending.onContainer)
     }
 }

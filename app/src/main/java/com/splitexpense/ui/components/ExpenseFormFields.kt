@@ -13,6 +13,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Sell
+import androidx.compose.material.icons.outlined.Percent
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -41,20 +42,19 @@ import com.splitexpense.util.icon
 
 // Form fields shared by Add / Edit Expense and Scan Bill review. Change them here, once.
 
-/** Short visible label for an item split mode, and what TalkBack reads for it. */
-fun ItemSplitMode.shortLabel(): String = when (this) {
-    ItemSplitMode.EQUAL -> "= Equal"
-    ItemSplitMode.PERCENTAGE -> "%"
-    ItemSplitMode.QUANTITY -> "Qty"
-}
-
+/** What TalkBack reads for an item split mode (the visible labels are "=", "%", "Qty"). */
 fun ItemSplitMode.spokenLabel(): String = when (this) {
     ItemSplitMode.EQUAL -> "Split equally"
     ItemSplitMode.PERCENTAGE -> "Split by percentage"
     ItemSplitMode.QUANTITY -> "Split by quantity"
 }
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+/**
+ * One editable bill line, in the dense item-editor style:
+ * line 1 — index, name, remove; line 2 — amount and the = / % / Qty toggle;
+ * line 3 — Discount and (in proportional mode) Tax/fee chips; then who shares it.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BillItemRow(
     item: ItemFormState,
@@ -73,139 +73,121 @@ fun BillItemRow(
 ) {
     // Adjustment rows in proportional mode have no manual split — it's derived from the other items.
     val proportional = proportionalMode && item.isAdjustment
-    val expense = MaterialTheme.fs.expense
-    val amountColor = if (item.isDiscount) expense.color else MaterialTheme.colorScheme.onSurface
+    val fs = MaterialTheme.fs
+    val amountColor = if (item.isDiscount) fs.expense.color else MaterialTheme.colorScheme.onSurface
 
-    FsCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            // Line 1: index + name (full width) + remove
+    FsCard(Modifier.fillMaxWidth(), shape = ShapeDefault) {
+        Column(Modifier.padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Line 1: index + name + remove
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(
-                    Modifier.size(28.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("${index + 1}", style = MonoCaption, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                OutlinedTextField(
+                Text("${index + 1}", style = MonoCaption, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.widthIn(min = 16.dp))
+                CompactField(
                     value = item.name,
                     onValueChange = onNameChange,
-                    placeholder = { Text("Item name") },
-                    singleLine = true,
-                    shape = ShapeDefault,
-                    colors = fsFieldColors(),
-                    textStyle = MaterialTheme.typography.bodyMedium,
+                    placeholder = "Item name",
+                    contentDescription = "Item ${index + 1} name",
                     modifier = Modifier.weight(1f)
                 )
-                IconButton(onClick = onRemove) {
+                IconButton(onClick = onRemove, modifier = Modifier.size(40.dp)) {
                     Icon(Icons.Outlined.Close, contentDescription = "Remove item ${index + 1}",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
                 }
             }
 
-            // Line 2: amount + discount switch
+            // Line 2: amount + split mode
             Row(
-                Modifier.fillMaxWidth().padding(start = 36.dp),
+                Modifier.padding(start = 24.dp, end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
+                CompactField(
                     value = item.amount,
                     onValueChange = { v -> sanitizeDecimalInput(v)?.let(onAmountChange) },
-                    placeholder = { Text("0.00", style = MonoAmount) },
-                    prefix = {
-                        Text(if (item.isDiscount) "$MINUS_SIGN$currencySymbol" else currencySymbol,
-                            style = MonoAmount, color = amountColor)
-                    },
-                    suffix = if (item.splitMode == ItemSplitMode.QUANTITY) {
-                        { Text("/unit", style = MaterialTheme.typography.labelSmall) }
-                    } else null,
-                    singleLine = true,
-                    shape = ShapeDefault,
-                    colors = fsFieldColors(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    textStyle = MonoAmount.copy(color = amountColor),
+                    placeholder = "0.00",
+                    prefix = if (item.isDiscount) "$MINUS_SIGN$currencySymbol" else currencySymbol,
+                    suffix = if (item.splitMode == ItemSplitMode.QUANTITY) "/unit" else null,
+                    textStyle = MonoAmount,
+                    textColor = amountColor,
+                    keyboardType = KeyboardType.Decimal,
+                    contentDescription = "Item ${index + 1} amount",
                     modifier = Modifier.weight(1f)
                 )
-                FilterChip(
-                    selected = item.isDiscount,
-                    onClick = onDiscountToggle,
-                    label = { Text("Discount") },
-                    leadingIcon = { Icon(Icons.Outlined.Sell, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    shape = ShapeFull,
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = expense.container,
-                        selectedLabelColor = expense.onContainer,
-                        selectedLeadingIconColor = expense.onContainer,
+                if (!proportional) {
+                    MiniSegmented(
+                        options = ItemSplitMode.entries,
+                        selected = item.splitMode,
+                        onSelect = onSplitModeChange,
+                        label = { when (it) { ItemSplitMode.EQUAL -> "="; ItemSplitMode.PERCENTAGE -> "%"; ItemSplitMode.QUANTITY -> "Qty" } },
+                        description = { it.spokenLabel() },
+                        modifier = Modifier.width(132.dp)
                     )
-                )
-            }
-
-            if (proportionalMode) AdjustmentCheckbox(checked = item.isAdjustment, onToggle = onAdjustmentToggle)
-
-            if (proportional) {
-                ProportionalSplitNote()
-                return@Column
-            }
-
-            FsSegmented(
-                options = ItemSplitMode.entries,
-                selected = item.splitMode,
-                onSelect = onSplitModeChange,
-                label = { it.shortLabel() },
-                description = { it.spokenLabel() }
-            )
-
-            if (members.isEmpty()) return@Column
-            when (item.splitMode) {
-                ItemSplitMode.EQUAL -> {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(0.dp)
-                    ) {
-                        Text("For:", style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.align(Alignment.CenterVertically))
-                        members.forEach { member ->
-                            MemberFilterChip(member, member.id in item.assignedMemberIds) { onToggleMember(member.id) }
-                        }
-                    }
-                    val count = item.assignedMemberIds.size
-                    val amt = item.parsedAmount
-                    if (amt > 0.01 && count > 1) {
-                        Text("${formatCurrency(amt / count, currencySymbol)} / person",
-                            style = MonoCaption, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
                 }
+            }
 
-                ItemSplitMode.PERCENTAGE -> {
-                    val totalPct = item.memberWeights.values.sumOf { parseAmount(it) ?: 0.0 }
-                    val ok = kotlin.math.abs(totalPct - 100.0) < 0.5
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // Line 3: discount / tax-fee flags
+            FlowRow(
+                Modifier.padding(start = 24.dp, end = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                MiniChip("Discount", item.isDiscount, onDiscountToggle, icon = Icons.Outlined.Sell, tone = fs.expense,
+                    role = Role.Switch)
+                if (proportionalMode) {
+                    MiniChip("Tax / fee", item.isAdjustment, onAdjustmentToggle, icon = Icons.Outlined.Percent, tone = fs.pending)
+                }
+            }
+
+            Column(Modifier.padding(start = 24.dp, end = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (proportional) {
+                    ProportionalSplitNote()
+                    return@Column
+                }
+                if (members.isEmpty()) return@Column
+                when (item.splitMode) {
+                    ItemSplitMode.EQUAL -> {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            members.forEach { member ->
+                                MiniChip(member.name, member.id in item.assignedMemberIds, { onToggleMember(member.id) },
+                                    modifier = Modifier.widthIn(max = 160.dp))
+                            }
+                        }
+                        val count = item.assignedMemberIds.size
+                        val amt = item.parsedAmount
+                        Text(
+                            when {
+                                count == 0 -> "Nobody picked — splits equally among everyone"
+                                amt > 0.01 && count > 1 -> "${formatCurrency(amt / count, currencySymbol)} / person"
+                                else -> "For ${count} ${if (count == 1) "person" else "people"}"
+                            },
+                            style = MonoCaption, color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    ItemSplitMode.PERCENTAGE -> {
                         members.forEach { member ->
                             WeightRow(member, item.memberWeights[member.id] ?: "", "%") { onWeightChange(member.id, it) }
                         }
+                        val totalPct = item.memberWeights.values.sumOf { parseAmount(it) ?: 0.0 }
+                        val ok = kotlin.math.abs(totalPct - 100.0) < 0.5
+                        val tone = if (ok) fs.income else fs.pending
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            val tone = if (ok) MaterialTheme.fs.income else MaterialTheme.fs.pending
                             Icon(if (ok) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline, null,
-                                tint = tone.color, modifier = Modifier.size(16.dp))
-                            Text(
-                                "Total ${formatPercent(totalPct)}" + if (ok) "" else " — should equal 100%",
-                                style = MonoCaption, color = tone.color
-                            )
+                                tint = tone.color, modifier = Modifier.size(14.dp))
+                            Text("Total ${formatPercent(totalPct)}" + if (ok) "" else " — should equal 100%",
+                                style = MonoCaption, color = tone.color)
                         }
                     }
-                }
 
-                ItemSplitMode.QUANTITY -> {
-                    val totalQty = item.memberWeights.values.sumOf { parseAmount(it) ?: 0.0 }
-                    val unitPrice = parseAmount(item.amount) ?: 0.0
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ItemSplitMode.QUANTITY -> {
                         members.forEach { member ->
                             WeightRow(member, item.memberWeights[member.id] ?: "", "×") { onWeightChange(member.id, it) }
                         }
+                        val totalQty = item.memberWeights.values.sumOf { parseAmount(it) ?: 0.0 }
+                        val unitPrice = parseAmount(item.amount) ?: 0.0
                         if (totalQty > 0 && unitPrice > 0) {
                             Text(
-                                "${totalQty.toWeightInput()} units × ${formatCurrency(unitPrice, currencySymbol)} = " +
+                                "${totalQty.toWeightInput()} × ${formatCurrency(unitPrice, currencySymbol)} = " +
                                     formatCurrency(unitPrice * totalQty, currencySymbol),
                                 style = MonoCaption, color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -217,42 +199,22 @@ fun BillItemRow(
     }
 }
 
-/** Selectable member chip ("For:" rows). Chips enforce a 48 dp touch target themselves. */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun MemberFilterChip(member: Member, selected: Boolean, onToggle: () -> Unit) {
-    FilterChip(
-        selected = selected,
-        onClick = onToggle,
-        label = { Text(member.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        leadingIcon = { MemberAvatar(member.name, member.avatarColor, size = 20.dp) },
-        shape = ShapeFull,
-        colors = FilterChipDefaults.filterChipColors(
-            selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-            selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-        ),
-        modifier = Modifier.widthIn(max = 180.dp)
-    )
-}
-
 @Composable
 private fun WeightRow(member: Member, value: String, suffix: String, onChange: (String) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        MemberAvatar(member.name, member.avatarColor, size = 28.dp)
-        Text(member.name, style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        OutlinedTextField(
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        MemberAvatar(member.name, member.avatarColor, size = 24.dp)
+        Text(member.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
+            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        CompactField(
             value = value,
             onValueChange = { v -> sanitizeDecimalInput(v)?.let(onChange) },
-            placeholder = { Text("0", style = MonoAmount) },
-            suffix = { Text(suffix, style = MonoCaption) },
-            singleLine = true,
-            shape = ShapeDefault,
-            colors = fsFieldColors(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            textStyle = MonoAmount.copy(textAlign = TextAlign.End),
-            modifier = Modifier.width(104.dp)
+            placeholder = "0",
+            suffix = suffix,
+            textStyle = MonoAmount,
+            keyboardType = KeyboardType.Decimal,
+            alignEnd = true,
+            contentDescription = "${member.name} $suffix",
+            modifier = Modifier.width(96.dp)
         )
     }
 }
@@ -308,9 +270,9 @@ fun PaidBySelector(
 fun CategoryGrid(selected: Category, onSelect: (Category) -> Unit) {
     val columns = if (LocalDensity.current.fontScale >= 1.3f) 2 else 3
     val dark = MaterialTheme.fs.isDark
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Category.entries.chunked(columns).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 row.forEach { cat ->
                     val active = cat == selected
                     val (tile, accent) = categoryTileColors(cat.color(), dark)
@@ -321,14 +283,14 @@ fun CategoryGrid(selected: Category, onSelect: (Category) -> Unit) {
                             .background(if (active) tile else MaterialTheme.colorScheme.surfaceContainerHigh)
                             .then(if (active) Modifier.border(BorderStroke(1.5.dp, accent), ShapeDefault) else Modifier)
                             .selectable(selected = active, role = Role.RadioButton) { onSelect(cat) }
-                            .heightIn(min = 64.dp)
-                            .padding(horizontal = 6.dp, vertical = 10.dp),
+                            .heightIn(min = 52.dp)
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
+                        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
                     ) {
                         Icon(cat.icon(), contentDescription = null,
                             tint = if (active) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp))
+                            modifier = Modifier.size(18.dp))
                         Text(
                             cat.displayName(),
                             style = MaterialTheme.typography.labelMedium,

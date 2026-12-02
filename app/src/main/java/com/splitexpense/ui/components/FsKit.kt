@@ -2,6 +2,10 @@ package com.splitexpense.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
@@ -17,6 +21,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -402,3 +407,146 @@ fun EmptyState(
 @Composable
 fun Hairline(modifier: Modifier = Modifier) =
     HorizontalDivider(modifier, thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+
+// ── Dense controls (bill-item editor) ────────────────────────────────────────
+// The item editor repeats per line item, so it uses smaller controls than the rest of the app:
+// 40 dp fields, 32 dp chips and segments, ≥ 6 dp apart (WCAG 2.5.8 target spacing).
+
+/** Compact filled text field (40 dp) with optional prefix / suffix / placeholder. */
+@Composable
+fun CompactField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    placeholder: String = "",
+    prefix: String? = null,
+    suffix: String? = null,
+    textStyle: TextStyle = MaterialTheme.typography.bodyMedium,
+    textColor: Color = MaterialTheme.colorScheme.onSurface,
+    keyboardType: androidx.compose.ui.text.input.KeyboardType = androidx.compose.ui.text.input.KeyboardType.Text,
+    alignEnd: Boolean = false,
+    contentDescription: String? = null,
+) {
+    val style = textStyle.copy(
+        color = textColor,
+        textAlign = if (alignEnd) androidx.compose.ui.text.style.TextAlign.End else androidx.compose.ui.text.style.TextAlign.Start
+    )
+    androidx.compose.foundation.text.BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        singleLine = true,
+        textStyle = style,
+        cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = keyboardType),
+        modifier = modifier.then(
+            if (contentDescription != null) Modifier.semantics { this.contentDescription = contentDescription } else Modifier
+        ),
+        decorationBox = { inner ->
+            Row(
+                Modifier
+                    .heightIn(min = 40.dp)
+                    .clip(ShapeDefault)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (prefix != null) {
+                    Text(prefix, style = textStyle, color = textColor)
+                    Spacer(Modifier.width(4.dp))
+                }
+                Box(Modifier.weight(1f), contentAlignment = if (alignEnd) Alignment.CenterEnd else Alignment.CenterStart) {
+                    if (value.isEmpty() && placeholder.isNotEmpty()) {
+                        Text(placeholder, style = textStyle, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    }
+                    inner()
+                }
+                if (suffix != null) {
+                    Spacer(Modifier.width(4.dp))
+                    Text(suffix, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    )
+}
+
+/** 32 dp toggle chip. [tone] colours the selected state (null = secondary container). */
+@Composable
+fun MiniChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    tone: ToneSet? = null,
+    role: androidx.compose.ui.semantics.Role = androidx.compose.ui.semantics.Role.Checkbox,
+) {
+    val bg = when {
+        !selected -> Color.Transparent
+        tone != null -> tone.container
+        else -> MaterialTheme.colorScheme.secondaryContainer
+    }
+    val fg = when {
+        !selected -> MaterialTheme.colorScheme.onSurfaceVariant
+        tone != null -> tone.onContainer
+        else -> MaterialTheme.colorScheme.onSecondaryContainer
+    }
+    Row(
+        modifier
+            .heightIn(min = 32.dp)
+            .clip(ShapeFull)
+            .background(bg)
+            .then(
+                if (!selected) Modifier.border(BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), ShapeFull)
+                else Modifier
+            )
+            .toggleable(value = selected, role = role, onValueChange = { onClick() })
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        val shown = if (selected) icon ?: androidx.compose.material.icons.Icons.Outlined.Check else icon
+        if (shown != null) Icon(shown, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
+        Text(label, style = MaterialTheme.typography.labelMedium, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** 32 dp single-choice segmented control; [description] is what TalkBack reads per option. */
+@Composable
+fun <T> MiniSegmented(
+    options: List<T>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    label: (T) -> String,
+    description: (T) -> String,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier
+            .height(IntrinsicSize.Min)
+            .clip(ShapeFull)
+            .border(BorderStroke(1.dp, MaterialTheme.colorScheme.outline), ShapeFull)
+    ) {
+        options.forEachIndexed { i, option ->
+            val active = option == selected
+            if (i > 0) Box(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outline))
+            Box(
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = 32.dp)
+                    .background(if (active) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                    .selectable(selected = active, role = androidx.compose.ui.semantics.Role.RadioButton) { onSelect(option) }
+                    .clearAndSetSemantics {
+                        contentDescription = description(option)
+                        this.selected = active
+                    }
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    label(option), style = MaterialTheme.typography.labelMedium, maxLines = 1,
+                    color = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
