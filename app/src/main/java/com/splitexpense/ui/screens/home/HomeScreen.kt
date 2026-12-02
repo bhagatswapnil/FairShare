@@ -410,9 +410,10 @@ private fun BalanceHeroCard(
             if (owedToYou > 0.005 || youOwe > 0.005) {
                 Spacer(Modifier.height(12.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TonePill("Owed to you ${formatCurrency(owedToYou, currencySymbol)}", fs.income,
+                    // Only the non-zero sides — "You owe ₹0.00" is noise.
+                    if (owedToYou > 0.005) TonePill("Owed to you ${formatCurrency(owedToYou, currencySymbol)}", fs.income,
                         icon = Icons.Outlined.ArrowDownward, textStyle = MonoCaption.copy(fontWeight = FontWeight.SemiBold))
-                    TonePill("You owe ${formatCurrency(youOwe, currencySymbol)}", fs.expense,
+                    if (youOwe > 0.005) TonePill("You owe ${formatCurrency(youOwe, currencySymbol)}", fs.expense,
                         icon = Icons.Outlined.ArrowUpward, textStyle = MonoCaption.copy(fontWeight = FontWeight.SemiBold))
                 }
             }

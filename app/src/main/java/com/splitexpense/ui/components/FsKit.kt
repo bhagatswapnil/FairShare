@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material.icons.outlined.Check
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
@@ -504,8 +503,9 @@ fun MiniChip(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        val shown = if (selected) icon ?: androidx.compose.material.icons.Icons.Outlined.Check else icon
-        if (shown != null) Icon(shown, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
+        // No check mark on selection: it would widen the chip and reflow the row. Selection shows as
+        // the filled container (and is announced by the toggleable's state).
+        if (icon != null) Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
         Text(label, style = MaterialTheme.typography.labelMedium, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
