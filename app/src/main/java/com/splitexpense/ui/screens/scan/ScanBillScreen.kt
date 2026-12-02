@@ -339,37 +339,22 @@ private fun ReviewPhase(
             CategoryGrid(selected = state.category, onSelect = onCategoryChange)
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-            SectionLabel("Bill items · ${state.items.size}", trailing = {
-                Text(formatCurrency(state.total, state.currencySymbol), style = MonoCaption,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            })
-            if (state.items.isNotEmpty()) {
-                ProportionalAdjustmentsToggle(
-                    checked = state.splitAdjustmentsProportionally,
-                    adjustmentCount = state.items.count { it.isAdjustment },
-                    onToggle = onProportionalToggle
-                )
-            }
-            state.items.forEachIndexed { index, item ->
-                BillItemRow(
-                    item              = item,
-                    index             = index,
-                    members           = state.members,
-                    currencySymbol    = state.currencySymbol,
-                    onNameChange      = { onItemNameChange(index, it) },
-                    onAmountChange    = { onItemAmountChange(index, it) },
-                    onToggleMember    = { onToggleMember(index, it) },
-                    onSplitModeChange = { onSplitModeChange(index, it) },
-                    onWeightChange    = { memberId, v -> onWeightChange(index, memberId, v) },
-                    onDiscountToggle  = { onDiscountToggle(index) },
-                    proportionalMode  = state.splitAdjustmentsProportionally,
-                    onAdjustmentToggle = { onAdjustmentToggle(index) },
-                    onRemove          = { onRemoveItem(index) }
-                )
-            }
-            OutlinedPillButton("Add item", onAddItem, Modifier.fillMaxWidth(), icon = Icons.Outlined.Add)
-        }
+        BillItemsSection(
+            items                = state.items,
+            members              = state.members,
+            currencySymbol       = state.currencySymbol,
+            proportionalMode     = state.splitAdjustmentsProportionally,
+            onProportionalToggle = onProportionalToggle,
+            onAddItem            = onAddItem,
+            onRemoveItem         = onRemoveItem,
+            onItemNameChange     = onItemNameChange,
+            onItemAmountChange   = onItemAmountChange,
+            onToggleMember       = onToggleMember,
+            onSplitModeChange    = onSplitModeChange,
+            onWeightChange       = onWeightChange,
+            onDiscountToggle     = onDiscountToggle,
+            onAdjustmentToggle   = onAdjustmentToggle
+        )
 
         // Items vs the receipt's printed total — advisory, doesn't block save.
         state.receiptTotal?.let { printed ->

@@ -186,7 +186,7 @@ fun AddExpenseScreen(
                     onSelect = onChoice
                 )
                 if (hasItems) {
-                    ItemsEditor(
+                    BillItemsSection(
                         items              = state.expenseItems,
                         members            = state.members,
                         currencySymbol     = state.currencySymbol,
@@ -200,7 +200,7 @@ fun AddExpenseScreen(
                         onDiscountToggle   = viewModel::onItemDiscountToggle,
                         proportionalMode   = state.splitAdjustmentsProportionally,
                         onAdjustmentToggle = viewModel::onItemAdjustmentToggle,
-                        onProportionalToggle = viewModel::onToggleProportionalAdjustments
+                        onProportionalToggle = viewModel::onToggleProportionalAdjustments,
                     )
                 } else {
                     MemberSplitSection(
@@ -335,56 +335,6 @@ private fun SplitChoiceSelector(selected: SplitChoice, onSelect: (SplitChoice) -
         }
     } else {
         FsSegmented(SplitChoice.entries, selected, onSelect, label = { it.label })
-    }
-}
-
-// ── Bill items ────────────────────────────────────────────────────────────────
-
-@Composable
-private fun ItemsEditor(
-    items: List<ItemFormState>,
-    members: List<Member>,
-    currencySymbol: String,
-    onAddItem: () -> Unit,
-    onRemoveItem: (Int) -> Unit,
-    onItemNameChange: (Int, String) -> Unit,
-    onItemAmountChange: (Int, String) -> Unit,
-    onToggleMember: (Int, String) -> Unit,
-    onSplitModeChange: (Int, ItemSplitMode) -> Unit,
-    onWeightChange: (Int, String, String) -> Unit,
-    onDiscountToggle: (Int) -> Unit,
-    proportionalMode: Boolean,
-    onAdjustmentToggle: (Int) -> Unit,
-    onProportionalToggle: () -> Unit
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-        SectionLabel("Bill items · ${items.size}", trailing = {
-            Text(formatCurrency(items.sumOf { it.parsedAmount }, currencySymbol), style = MonoCaption,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        })
-        ProportionalAdjustmentsToggle(
-            checked = proportionalMode,
-            adjustmentCount = items.count { it.isAdjustment },
-            onToggle = onProportionalToggle
-        )
-        items.forEachIndexed { index, item ->
-            BillItemRow(
-                item              = item,
-                index             = index,
-                members           = members,
-                currencySymbol    = currencySymbol,
-                onNameChange      = { onItemNameChange(index, it) },
-                onAmountChange    = { onItemAmountChange(index, it) },
-                onToggleMember    = { onToggleMember(index, it) },
-                onSplitModeChange = { onSplitModeChange(index, it) },
-                onWeightChange    = { memberId, v -> onWeightChange(index, memberId, v) },
-                onDiscountToggle  = { onDiscountToggle(index) },
-                proportionalMode  = proportionalMode,
-                onAdjustmentToggle = { onAdjustmentToggle(index) },
-                onRemove          = { onRemoveItem(index) }
-            )
-        }
-        OutlinedPillButton("Add item", onAddItem, Modifier.fillMaxWidth(), icon = Icons.Outlined.Add)
     }
 }
 

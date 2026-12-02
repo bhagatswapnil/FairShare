@@ -5,8 +5,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DonutSmall
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -16,7 +20,7 @@ import com.splitexpense.ui.theme.*
 
 /**
  * Section-level setting: split tax / fee / discount lines in proportion to each person's items
- * (checked) or by each line's own split — equal by default (unchecked).
+ * (on) or like any other line (off). A switch row with an info button that explains it.
  * Shared by Add/Edit Expense and Scan Bill.
  */
 @Composable
@@ -25,41 +29,47 @@ fun ProportionalAdjustmentsToggle(
     adjustmentCount: Int,
     onToggle: () -> Unit
 ) {
-    val pending = MaterialTheme.fs.pending
+    var showInfo by rememberSaveable { mutableStateOf(false) }
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(ShapeMd)
-            .background(if (checked) pending.container else MaterialTheme.colorScheme.surfaceContainerHigh)
-            // One checkbox for TalkBack (label + state), not a row plus a separate checkbox.
-            .toggleable(value = checked, role = Role.Checkbox, onValueChange = { onToggle() })
-            .padding(vertical = 4.dp),
+        Modifier.fillMaxWidth().heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        val fg = if (checked) pending.onContainer else MaterialTheme.colorScheme.onSurface
-        Checkbox(
-            checked = checked,
-            onCheckedChange = null,
-            colors = CheckboxDefaults.colors(
-                checkedColor = pending.color,
-                checkmarkColor = pending.onColor,
-                uncheckedColor = MaterialTheme.colorScheme.onSurfaceVariant
-            ),
-            modifier = Modifier.padding(horizontal = 12.dp)
-        )
-        Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("Split tax, charges & discounts proportionally",
-                style = MaterialTheme.typography.labelLarge, color = fg)
-            Text(
-                when {
-                    !checked -> "Off: split equally among everyone (or as set on each line)"
-                    adjustmentCount == 0 -> "No tax, fee or discount lines marked yet — tick them below"
-                    else -> "$adjustmentCount line${if (adjustmentCount == 1) "" else "s"} split by each person's share of the items"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = if (checked) pending.onContainer else MaterialTheme.colorScheme.onSurfaceVariant
-            )
+        Column(Modifier.weight(1f)) {
+            Text("Split tax & discounts proportionally", style = MaterialTheme.typography.bodyMedium)
+            if (checked && adjustmentCount == 0) {
+                Text("Mark lines as Tax / fee to use this", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
+        IconButton(onClick = { showInfo = true }) {
+            Icon(Icons.Outlined.Info, contentDescription = "What does proportional split mean?",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = { onToggle() },
+            modifier = Modifier.semantics { contentDescription = "Split tax and discounts proportionally" }
+        )
+    }
+
+    if (showInfo) {
+        AlertDialog(
+            onDismissRequest = { showInfo = false },
+            icon = { Icon(Icons.Outlined.DonutSmall, contentDescription = null) },
+            title = { Text("Proportional tax & discounts") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("When this is on, lines marked Tax / fee — taxes, service charge, tips, discounts, round-off — " +
+                        "are shared in proportion to what each person ordered.")
+                    Text("Example: if Asha's items are 60% of the bill, she pays 60% of the tax and gets 60% of the discount.")
+                    Text("When it's off, those lines are split like any other item: equally among everyone, " +
+                        "unless you change who shares them.")
+                    Text("Mark a line by opening it and tapping Tax / fee.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            confirmButton = { TextButton(onClick = { showInfo = false }) { Text("Got it") } }
+        )
     }
 }
 
