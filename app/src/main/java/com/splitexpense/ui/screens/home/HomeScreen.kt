@@ -677,7 +677,11 @@ private fun CurrencyPickerDialog(currentCode: String, onSave: (String) -> Unit, 
 @Composable
 private fun EmojiGrid(selected: String, onSelect: (String) -> Unit) {
     // 4 per row so each tile can be a full 48 dp touch target inside the dialog.
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
         groupEmojis.chunked(4).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 row.forEach { emoji ->
