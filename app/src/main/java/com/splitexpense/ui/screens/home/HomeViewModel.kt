@@ -40,6 +40,10 @@ data class HomeUiState(
 ) {
     /** The user's net across every group they're in (safe to sum: currency is app-wide). */
     val myNetTotal: Double get() = groupMyBalances.values.sumOf { it.toCents() }.centsToAmount()
+    /** What others owe you across groups (sum of your positive group balances). */
+    val myOwedTotal: Double get() = groupMyBalances.values.filter { it > 0 }.sumOf { it.toCents() }.centsToAmount()
+    /** What you owe across groups, as a positive amount. */
+    val myOweTotal: Double get() = -groupMyBalances.values.filter { it < 0 }.sumOf { it.toCents() }.centsToAmount()
 }
 
 /**
