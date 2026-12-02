@@ -109,3 +109,46 @@ fun Double.toAmountInput(): String =
 /** A weight (percentage / quantity) as text without losing precision or adding noise: 60, 1.5, 33.33. */
 fun Double.toWeightInput(): String =
     BigDecimal.valueOf(this).stripTrailingZeros().toPlainString()
+
+// ── Display formatting ────────────────────────────────────────────────────────
+
+/** The real minus sign (U+2212), wider than a hyphen and read as "minus" by screen readers. */
+const val MINUS_SIGN = "−"
+
+/** Currencies grouped the Indian way (1,23,45,678.00) rather than in thousands. */
+private val INDIAN_GROUPING_SYMBOLS = setOf("₹", "₨")
+
+/**
+ * An amount for display: "₹83,663.50", "−₹6,248.98" (minus before the symbol), "+₹12.00" when
+ * [signed]. Always "." for decimals and "," for grouping, never the device locale (a German phone
+ * would otherwise show "83.663,50"). Rupee symbols use Indian grouping ("₹1,23,456.78").
+ * Rounds half-up to cents; an amount that rounds to zero is unsigned ("₹0.00").
+ */
+fun formatMoney(amount: Double, symbol: String, signed: Boolean = false): String {
+    val cents = if (amount.isFinite()) amount.toCents() else 0L
+    val absCents = abs(cents)
+    val whole = groupDigits((absCents / 100).toString(), indian = symbol in INDIAN_GROUPING_SYMBOLS)
+    val fraction = (absCents % 100).toString().padStart(2, '0')
+    val sign = when {
+        cents < 0 -> MINUS_SIGN
+        signed && cents > 0 -> "+"
+        else -> ""
+    }
+    return "$sign$symbol$whole.$fraction"
+}
+
+/** Digits grouped in threes, or Indian style (last three, then twos) when [indian]. */
+internal fun groupDigits(digits: String, indian: Boolean): String {
+    if (digits.length <= 3) return digits
+    val head = digits.dropLast(3)
+    val tail = digits.takeLast(3)
+    val size = if (indian) 2 else 3
+    val groups = head.reversed().chunked(size).map { it.reversed() }.reversed()
+    return groups.joinToString(",") + "," + tail
+}
+
+/** A percentage for display: "60%", "33.33%" (at most 2 decimals, "." always). */
+fun formatPercent(value: Double): String {
+    val v = if (value.isFinite()) value else 0.0
+    return BigDecimal.valueOf(v).setScale(2, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString() + "%"
+}

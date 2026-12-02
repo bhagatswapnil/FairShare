@@ -5,6 +5,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.splitexpense.data.db.entity.Category
+import com.splitexpense.data.model.formatMoney
 
 fun Category.displayName(): String = when (this) {
     Category.FOOD          -> "Food"
@@ -42,7 +43,9 @@ fun Category.color(): Color = when (this) {
     Category.OTHER         -> Color(0xFF78909C)
 }
 
-fun formatCurrency(amount: Double, symbol: String = "₹"): String = "$symbol%.2f".format(amount)
+/** Canonical display format: "₹83,663.50", "−₹6,248.98"; "+₹12.00" when [signed]. See [formatMoney]. */
+fun formatCurrency(amount: Double, symbol: String = "₹", signed: Boolean = false): String =
+    formatMoney(amount, symbol, signed)
 
 val avatarPalette = listOf(
     0xFFE53935L, 0xFFD81B60L, 0xFF8E24AAL, 0xFF5E35B1L,

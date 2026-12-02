@@ -1120,6 +1120,7 @@ private fun MembersTab(
 }
 
 /** Balance badge text + colour shared by member rows and linked-account headers. */
+@Composable
 private fun balanceBadge(balance: Double, currencySymbol: String): Pair<String, Color> = when {
     balance > 0.01  -> "+${formatCurrency(balance, currencySymbol)}" to NeonGreen
     balance < -0.01 -> formatCurrency(balance, currencySymbol) to NeonRed

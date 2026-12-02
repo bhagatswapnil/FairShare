@@ -65,6 +65,8 @@ fun InteractivePieChart(
         // ── Donut canvas + centre overlay ─────────────────────────────────────
         Box(modifier = Modifier.size(chartSize), contentAlignment = Alignment.Center) {
 
+            val holeColor = Bg
+            val holeStroke = Surface3
             Canvas(
                 modifier = Modifier
                     .size(chartSize)
@@ -135,7 +137,7 @@ fun InteractivePieChart(
                     // Background-coloured arc slightly wider than the ring — creates
                     // a clean separation border without any translation geometry.
                     drawArc(
-                        color      = Bg,
+                        color      = holeColor,
                         startAngle = sa,
                         sweepAngle = sw,          // full sweep, no gap needed here
                         useCenter  = false,
@@ -156,9 +158,9 @@ fun InteractivePieChart(
                 }
 
                 // ── 3. Donut hole ─────────────────────────────────────────────
-                drawCircle(color = Bg, radius = innerR, center = Offset(cx, cy))
+                drawCircle(color = holeColor, radius = innerR, center = Offset(cx, cy))
                 drawCircle(
-                    color  = Surface3,
+                    color  = holeStroke,
                     radius = innerR,
                     center = Offset(cx, cy),
                     style  = Stroke(width = 1.dp.toPx())

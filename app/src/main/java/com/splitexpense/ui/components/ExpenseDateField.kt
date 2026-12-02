@@ -1,13 +1,12 @@
 package com.splitexpense.ui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -16,7 +15,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.splitexpense.ui.theme.*
 import com.splitexpense.util.pickerMillisFor
 import com.splitexpense.util.withPickedDay
@@ -46,28 +44,28 @@ fun ExpenseDateField(date: Long, onDateChange: (Long) -> Unit, modifier: Modifie
     var showPicker by rememberSaveable { mutableStateOf(false) }
 
     Column(modifier) {
-        Text("DATE", style = MaterialTheme.typography.labelSmall, color = Text3, letterSpacing = 0.8.sp)
-        Spacer(Modifier.height(6.dp))
+        FieldLabel("Date")
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .background(Surface3, RoundedCornerShape(10.dp))
-                .border(1.dp, Border, RoundedCornerShape(10.dp))
+                .heightIn(min = 56.dp)
+                .clip(ShapeDefault)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                 .clickable(onClickLabel = "Change date", role = Role.Button) { showPicker = true }
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Icon(Icons.Filled.CalendarMonth, contentDescription = null, tint = Text2, modifier = Modifier.size(18.dp))
+            Icon(Icons.Outlined.CalendarMonth, contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
             Text(
                 expenseDateLabel(date),
-                style = MaterialTheme.typography.bodyLarge,
-                color = Text1,
-                fontWeight = FontWeight.Medium,
+                style = MonoAmount.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            Icon(Icons.Filled.ExpandMore, contentDescription = null, tint = Text3, modifier = Modifier.size(18.dp))
         }
     }
 
@@ -80,37 +78,19 @@ fun ExpenseDateField(date: Long, onDateChange: (Long) -> Unit, modifier: Modifie
                 override fun isSelectableYear(year: Int) = year <= LocalDate.now().year
             }
         )
-        val colors = DatePickerDefaults.colors(
-            containerColor = Surface2,
-            titleContentColor = Text2,
-            headlineContentColor = Text1,
-            weekdayContentColor = Text3,
-            navigationContentColor = Text1,
-            yearContentColor = Text2,
-            currentYearContentColor = NeonGreen,
-            selectedYearContentColor = Bg,
-            selectedYearContainerColor = NeonGreen,
-            dayContentColor = Text1,
-            disabledDayContentColor = Text3.copy(alpha = 0.4f),
-            selectedDayContentColor = Bg,
-            selectedDayContainerColor = NeonGreen,
-            todayContentColor = NeonGreen,
-            todayDateBorderColor = NeonGreen
-        )
         DatePickerDialog(
             onDismissRequest = { showPicker = false },
-            colors = colors,
             confirmButton = {
                 TextButton(onClick = {
                     pickerState.selectedDateMillis?.let { onDateChange(withPickedDay(date, it)) }
                     showPicker = false
-                }) { Text("OK", color = NeonGreen, fontWeight = FontWeight.Bold) }
+                }) { Text("OK") }
             },
             dismissButton = {
-                TextButton(onClick = { showPicker = false }) { Text("Cancel", color = Text2) }
+                TextButton(onClick = { showPicker = false }) { Text("Cancel") }
             }
         ) {
-            DatePicker(state = pickerState, colors = colors, showModeToggle = false)
+            DatePicker(state = pickerState, showModeToggle = false)
         }
     }
 }
