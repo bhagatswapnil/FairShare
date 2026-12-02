@@ -33,7 +33,6 @@ import com.splitexpense.data.db.entity.Member
 import com.splitexpense.data.model.DebtTransaction
 import com.splitexpense.data.model.MemberBalance
 import com.splitexpense.data.model.formatPercent
-import com.splitexpense.data.model.myExpenseImpact
 import com.splitexpense.data.model.toCents
 import com.splitexpense.ui.components.*
 import com.splitexpense.ui.theme.*
@@ -115,7 +114,6 @@ internal fun ExpensesTab(
                 ExpenseCard(
                     expense            = expense,
                     payerName          = if (expense.paidById == meId) "you" else memberMap[expense.paidById]?.name ?: "Unknown",
-                    meId               = meId,
                     memberCount        = splitCountByExpenseId[expense.id] ?: members.size,
                     billItems          = expenseItemsByExpenseId[expense.id] ?: emptyList(),
                     itemSharesByItemId = itemSharesByItemId,
@@ -260,7 +258,6 @@ private fun SettleUpCard(
 private fun ExpenseCard(
     expense: Expense,
     payerName: String,
-    meId: String?,
     memberCount: Int,
     billItems: List<ExpenseItem>,
     itemSharesByItemId: Map<String, List<ExpenseItemShare>>,
@@ -302,20 +299,7 @@ private fun ExpenseCard(
                     Text("Paid by $payerName · ${expense.category.displayName()}",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (meId != null) {
-                        // What this expense means for you: paid minus your share.
-                        val impact = myExpenseImpact(
-                            expense.paidById, expense.amount, splits.firstOrNull { it.memberId == meId }?.amount, meId
-                        )
-                        when {
-                            impact == null -> TonePill("not involved", null, textStyle = MaterialTheme.typography.labelSmall)
-                            impact.toCents() > 0 -> TonePill("you lent ${formatCurrency(impact, currencySymbol)}", fs.income,
-                                textStyle = MonoCaption)
-                            impact.toCents() < 0 -> TonePill("you borrowed ${formatCurrency(-impact, currencySymbol)}", fs.expense,
-                                textStyle = MonoCaption)
-                            else -> TonePill("no balance", null, textStyle = MaterialTheme.typography.labelSmall)
-                        }
-                    } else if (memberCount > 1 && !hasItems) {
+                    if (memberCount > 1 && !hasItems) {
                         Text("${formatCurrency(expense.amount / memberCount, currencySymbol)} / person",
                             style = MonoCaption, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
