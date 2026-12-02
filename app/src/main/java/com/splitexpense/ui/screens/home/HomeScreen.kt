@@ -700,10 +700,6 @@ private fun EmojiGrid(selected: String, onSelect: (String) -> Unit) {
     }
 }
 
-/** Temporary alias while the remaining screens move to [fsFieldColors]. */
-@Composable
-fun darkFieldColors() = fsFieldColors()
-
 // ── "You" ─────────────────────────────────────────────────────────────────────
 
 /** Shown on Home until the user sets their name — without it nothing can say "you owe". */
