@@ -338,6 +338,38 @@ class AddExpenseViewModel(
         }
     }
 
+    /**
+     * Leaves item mode from the split selector: drops every item (DB-backed ones are deleted on
+     * save, like [onRemoveItem]), keeps the items total as the amount, and switches to [type].
+     */
+    fun onClearItems(type: SplitType) {
+        _state.value.expenseItems.forEach { if (it.id in originalItemIds) pendingItemDeletes.add(it.id) }
+        _state.update { s ->
+            s.copy(
+                expenseItems = emptyList(),
+                amount = if (s.expenseItems.isEmpty()) s.amount else s.itemsTotal.toAmountInput(),
+                splitType = type,
+                customSplits = emptyMap(),
+                error = null
+            )
+        }
+    }
+
+    /** Edit mode only: deletes the expense being edited, then closes the screen (via `saved`). */
+    fun deleteExpense() {
+        val expense = originalExpense ?: return
+        if (_state.value.isLoading) return
+        _state.update { it.copy(isLoading = true) }
+        viewModelScope.launch {
+            try {
+                repository.deleteExpense(expense)
+                _state.update { it.copy(isLoading = false, saved = true) }
+            } catch (e: Exception) {
+                _state.update { it.copy(isLoading = false, error = e.message ?: "Couldn't delete the expense") }
+            }
+        }
+    }
+
     fun onItemNameChange(index: Int, name: String)   = updateItem(index) { it.copy(name = name) }
     fun onItemAmountChange(index: Int, amt: String)  = updateItem(index) { it.copy(amount = amt, loadedTotal = null) }
 

@@ -1,66 +1,62 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 
 package com.splitexpense.ui.screens.expense
 
-import com.splitexpense.ui.screens.ItemFormState
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
-import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.*
-import com.splitexpense.ui.components.CategoryGrid
-import com.splitexpense.ui.components.PaidBySelector
-import com.splitexpense.ui.components.BillItemRow
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.material3.minimumInteractiveComponentSize
-import com.splitexpense.ui.components.TapTarget
-import com.splitexpense.ui.components.MinTouchTarget
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.Role
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.splitexpense.data.db.entity.Category
 import com.splitexpense.data.db.entity.ItemSplitMode
 import com.splitexpense.data.db.entity.Member
 import com.splitexpense.data.db.entity.SplitType
-import com.splitexpense.ui.screens.home.darkFieldColors
-import com.splitexpense.ui.components.AdjustmentCheckbox
-import com.splitexpense.ui.components.ExpenseDateField
-import com.splitexpense.ui.components.ProportionalAdjustmentsToggle
-import com.splitexpense.ui.components.ProportionalSplitNote
-import com.splitexpense.ui.theme.*
-import com.splitexpense.util.color
-import com.splitexpense.util.displayName
-import com.splitexpense.util.formatCurrency
+import com.splitexpense.data.model.centsToAmount
 import com.splitexpense.data.model.parseAmount
 import com.splitexpense.data.model.sanitizeDecimalInput
-import com.splitexpense.data.model.centsToAmount
 import com.splitexpense.data.model.splitEvenly
 import com.splitexpense.data.model.toCents
-import com.splitexpense.util.icon
+import com.splitexpense.ui.components.*
+import com.splitexpense.ui.screens.ItemFormState
+import com.splitexpense.ui.theme.*
+import com.splitexpense.util.formatCurrency
+
+/** The split selector's four choices: the three standard split types plus itemised bill items. */
+private enum class SplitChoice(val label: String) {
+    EQUAL("Equal"), PERCENT("Percent"), AMOUNT("Amount"), ITEMISED("Itemised");
+
+    val splitType: SplitType?
+        get() = when (this) {
+            EQUAL -> SplitType.EQUAL
+            PERCENT -> SplitType.PERCENTAGE
+            AMOUNT -> SplitType.AMOUNT
+            ITEMISED -> null
+        }
+
+    companion object {
+        fun of(type: SplitType) = when (type) {
+            SplitType.EQUAL -> EQUAL
+            SplitType.PERCENTAGE -> PERCENT
+            SplitType.AMOUNT -> AMOUNT
+        }
+    }
+}
 
 @Composable
 fun AddExpenseScreen(
@@ -75,173 +71,138 @@ fun AddExpenseScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val hasItems = state.expenseItems.isNotEmpty()
     var showItemsWarning by rememberSaveable { mutableStateOf(false) }
-
-    // Warn before switching to item mode when there is already amount/split data to lose.
-    // Only fires on the very first tap (items list is empty → transitioning into item mode).
-    val hasExistingData = viewModel.isEditing || state.amount.isNotBlank()
-    val onAddFirstItem: () -> Unit = {
-        if (!hasItems && hasExistingData) showItemsWarning = true
-        else viewModel.onAddItem()
-    }
-
-    LaunchedEffect(state.saved) {
-        if (state.saved) onBack()
-    }
-
-    // Back (system gesture or app-bar arrow) asks before throwing away typed input.
+    // Split type to switch to after confirming that the bill items will be removed.
+    var pendingSplitType by rememberSaveable { mutableStateOf<SplitType?>(null) }
+    var showDeleteDialog by rememberSaveable { mutableStateOf(false) }
     var showDiscardDialog by rememberSaveable { mutableStateOf(false) }
-    val requestBack: () -> Unit = {
-        if (viewModel.hasUnsavedChanges()) showDiscardDialog = true else onBack()
+
+    // Only warn when switching to items would throw away an amount or custom splits already entered.
+    val hasSplitData = state.amount.isNotBlank() || state.customSplits.values.any { it.isNotBlank() }
+    val onAddFirstItem: () -> Unit = {
+        if (!hasItems && hasSplitData) showItemsWarning = true else viewModel.onAddItem()
     }
+    val onChoice: (SplitChoice) -> Unit = { choice ->
+        val type = choice.splitType
+        when {
+            type == null -> if (!hasItems) onAddFirstItem()
+            hasItems -> pendingSplitType = type
+            else -> viewModel.onSplitTypeChange(type)
+        }
+    }
+
+    LaunchedEffect(state.saved) { if (state.saved) onBack() }
+
+    // Back (system gesture or the ✕) asks before throwing away typed input.
+    val requestBack: () -> Unit = { if (viewModel.hasUnsavedChanges()) showDiscardDialog = true else onBack() }
     BackHandler(onBack = requestBack)
 
-    if (showDiscardDialog) {
-        AlertDialog(
-            onDismissRequest = { showDiscardDialog = false },
-            containerColor   = Surface2,
-            titleContentColor = Text1,
-            textContentColor  = Text2,
-            title = { Text(if (viewModel.isEditing) "Discard changes?" else "Discard this expense?") },
-            text  = {
-                Text(
-                    if (viewModel.isEditing) "Your edits to this expense won't be saved."
-                    else "What you've entered so far will be lost."
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { showDiscardDialog = false; onBack() }) {
-                    Text("Discard", color = NeonRed, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDiscardDialog = false }) { Text("Keep editing", color = Text2) }
-            }
-        )
-    }
-
-    if (showItemsWarning) {
-        AlertDialog(
-            onDismissRequest = { showItemsWarning = false },
-            containerColor   = Surface2,
-            shape            = RoundedCornerShape(16.dp),
-            icon = {
-                Icon(Icons.Filled.Warning, contentDescription = null, tint = AmberAccent)
-            },
-            title = {
-                Text("Replace split data?", color = Text1, fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.titleMedium)
-            },
-            text = {
-                Text(
-                    "Switching to itemised mode will erase the current amount and split " +
-                    "settings. This cannot be undone.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Text2
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { showItemsWarning = false; viewModel.onAddItem() }) {
-                    Text("Continue", color = NeonRed, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showItemsWarning = false }) {
-                    Text("Cancel", color = Text3)
-                }
-            }
-        )
-    }
-
-    Box(modifier = Modifier.fillMaxSize().background(Bg)) {
-        Column(modifier = Modifier.fillMaxSize()) {
-
-            // ── App Bar ───────────────────────────────────────────────────────
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Surface1)
-                    .statusBarsPadding()
-                    .padding(horizontal = 18.dp)
-                    .padding(top = 16.dp, bottom = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                TapTarget(onClick = requestBack) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .background(Surface3, RoundedCornerShape(10.dp))
-                            .border(1.dp, Border, RoundedCornerShape(10.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Text2, modifier = Modifier.size(20.dp))
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.surface,
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = requestBack) { Icon(Icons.Outlined.Close, contentDescription = "Close") }
+                },
+                title = { Text(if (viewModel.isEditing) "Edit expense" else "Add expense", style = MaterialTheme.typography.titleLarge) },
+                actions = {
+                    if (viewModel.isEditing && !state.isInitializing) {
+                        FilledIconButton(
+                            onClick = { showDeleteDialog = true },
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.fs.expense.color
+                            ),
+                            modifier = Modifier.padding(end = 8.dp)
+                        ) { Icon(Icons.Outlined.Delete, contentDescription = "Delete expense") }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
+            )
+        },
+        bottomBar = {
+            if (!state.isInitializing) {
+                Surface(color = MaterialTheme.colorScheme.surface) {
+                    Column(Modifier.navigationBarsPadding().imePadding()) {
+                        Hairline()
+                        PrimaryPillButton(
+                            if (viewModel.isEditing) "Save changes" else "Save expense",
+                            onClick = viewModel::saveExpense,
+                            loading = state.isLoading,
+                            icon = Icons.Outlined.Check,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = Space.page, vertical = Space.sm)
+                        )
                     }
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(
-                        if (viewModel.isEditing) "Edit Expense" else "Add Expense",
-                        style = MaterialTheme.typography.titleLarge, color = Text1, fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        if (viewModel.isEditing) "EDIT TRANSACTION" else "NEW TRANSACTION",
-                        style = MaterialTheme.typography.labelSmall, color = Text3, letterSpacing = 1.sp
-                    )
-                }
             }
-            Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Border))
+        }
+    ) { padding ->
+        if (state.isInitializing) {
+            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            return@Scaffold
+        }
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = Space.page, vertical = Space.xs),
+            verticalArrangement = Arrangement.spacedBy(Space.md + Space.xxs)
+        ) {
+            if (hasItems) ComputedAmountHero(state.itemsTotal, state.currencySymbol)
+            else AmountHero(state.amount, viewModel::onAmountChange, state.currencySymbol)
 
-            // Show spinner until edit-mode data is fully loaded
-            if (state.isInitializing) {
-                Box(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(color = NeonGreen, strokeWidth = 2.dp, modifier = Modifier.size(36.dp))
-                }
-                return@Column
-            }
-
-            // ── Form ──────────────────────────────────────────────────────────
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                // Amount: computed from items (read-only) or manual
-                if (hasItems) {
-                    ComputedAmountDisplay(total = state.itemsTotal, currencySymbol = state.currencySymbol)
-                } else {
-                    AmountField(
-                        amount = state.amount,
-                        onAmountChange = viewModel::onAmountChange,
-                        currencySymbol = state.currencySymbol
-                    )
-                }
-
+            Column {
+                FieldLabel("Description *")
                 OutlinedTextField(
                     value = state.description,
                     onValueChange = viewModel::onDescriptionChange,
-                    label = { Text("Description *", color = Text3) },
-                    placeholder = { Text("What's this expense for?", color = Text3) },
-                    leadingIcon = { Icon(Icons.Filled.Description, contentDescription = null, tint = Text3, modifier = Modifier.size(16.dp)) },
-                    singleLine = true,
-                    colors = darkFieldColors(),
+                    placeholder = { Text("What's this expense for?") },
+                    leadingIcon = { Icon(Icons.Outlined.Notes, contentDescription = null) },
+                    singleLine = true, shape = ShapeDefault, colors = fsFieldColors(),
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
 
-                PaidBySelector(members = state.members, selectedId = state.paidById, onSelect = viewModel::onPaidByChange)
+            // Paid by | Date side by side (stacked at large font sizes).
+            if (LocalDensity.current.fontScale >= 1.3f) {
+                PaidBySelector(state.members, state.paidById, viewModel::onPaidByChange)
                 ExpenseDateField(date = state.date, onDateChange = viewModel::onDateChange)
-                Column {
-                    Text("CATEGORY", style = MaterialTheme.typography.labelSmall, color = Text3, letterSpacing = 0.8.sp)
-                    Spacer(Modifier.height(8.dp))
-                    CategoryGrid(selected = state.category, onSelect = viewModel::onCategoryChange)
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                    PaidBySelector(state.members, state.paidById, viewModel::onPaidByChange, Modifier.weight(1f))
+                    ExpenseDateField(date = state.date, onDateChange = viewModel::onDateChange, modifier = Modifier.weight(1f))
                 }
+            }
 
-                // Split controls only shown when NOT in item mode
-                if (!hasItems) {
-                    SplitTypeSelector(selected = state.splitType, onSelect = viewModel::onSplitTypeChange)
+            Column {
+                FieldLabel("Category")
+                CategoryGrid(selected = state.category, onSelect = viewModel::onCategoryChange)
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
+                FieldLabel("Split")
+                SplitChoiceSelector(
+                    selected = if (hasItems) SplitChoice.ITEMISED else SplitChoice.of(state.splitType),
+                    onSelect = onChoice
+                )
+                if (hasItems) {
+                    ItemsEditor(
+                        items              = state.expenseItems,
+                        members            = state.members,
+                        currencySymbol     = state.currencySymbol,
+                        onAddItem          = viewModel::onAddItem,
+                        onRemoveItem       = viewModel::onRemoveItem,
+                        onItemNameChange   = viewModel::onItemNameChange,
+                        onItemAmountChange = viewModel::onItemAmountChange,
+                        onToggleMember     = viewModel::onItemToggleMember,
+                        onSplitModeChange  = viewModel::onItemSplitModeChange,
+                        onWeightChange     = viewModel::onItemWeightChange,
+                        onDiscountToggle   = viewModel::onItemDiscountToggle,
+                        proportionalMode   = state.splitAdjustmentsProportionally,
+                        onAdjustmentToggle = viewModel::onItemAdjustmentToggle,
+                        onProportionalToggle = viewModel::onToggleProportionalAdjustments
+                    )
+                } else {
                     MemberSplitSection(
                         members             = state.members,
                         selectedIds         = state.selectedMemberIds,
@@ -253,102 +214,134 @@ fun AddExpenseScreen(
                         onCustomSplitChange = viewModel::onCustomSplitChange
                     )
                 }
+            }
 
-                // Bill items section (always present)
-                ExpenseItemsSection(
-                    items              = state.expenseItems,
-                    members            = state.members,
-                    currencySymbol     = state.currencySymbol,
-                    onAddItem          = onAddFirstItem,
-                    onRemoveItem       = viewModel::onRemoveItem,
-                    onItemNameChange   = viewModel::onItemNameChange,
-                    onItemAmountChange = viewModel::onItemAmountChange,
-                    onToggleMember     = viewModel::onItemToggleMember,
-                    onSplitModeChange  = viewModel::onItemSplitModeChange,
-                    onWeightChange     = viewModel::onItemWeightChange,
-                    onDiscountToggle   = viewModel::onItemDiscountToggle,
-                    proportionalMode   = state.splitAdjustmentsProportionally,
-                    onAdjustmentToggle = viewModel::onItemAdjustmentToggle,
-                    onProportionalToggle = viewModel::onToggleProportionalAdjustments
+            state.error?.let { MessageBanner(it, MaterialTheme.fs.expense, Icons.Outlined.ErrorOutline) }
+            Spacer(Modifier.height(Space.md))
+        }
+    }
+
+    // ── Dialogs ───────────────────────────────────────────────────────────────
+    if (showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDialog = false },
+            title = { Text(if (viewModel.isEditing) "Discard changes?" else "Discard this expense?") },
+            text = {
+                Text(if (viewModel.isEditing) "Your edits to this expense won't be saved." else "What you've entered so far will be lost.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = { showDiscardDialog = false; onBack() },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError)
+                ) { Text("Discard") }
+            },
+            dismissButton = { TextButton(onClick = { showDiscardDialog = false }) { Text("Keep editing") } }
+        )
+    }
+
+    if (showItemsWarning) {
+        AlertDialog(
+            onDismissRequest = { showItemsWarning = false },
+            icon = { Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = MaterialTheme.fs.pending.color) },
+            title = { Text("Replace split data?") },
+            text = { Text("Switching to bill items replaces the amount and split you've entered with the items' total.") },
+            confirmButton = { Button(onClick = { showItemsWarning = false; viewModel.onAddItem() }) { Text("Continue") } },
+            dismissButton = { TextButton(onClick = { showItemsWarning = false }) { Text("Cancel") } }
+        )
+    }
+
+    pendingSplitType?.let { type ->
+        AlertDialog(
+            onDismissRequest = { pendingSplitType = null },
+            icon = { Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = MaterialTheme.fs.pending.color) },
+            title = { Text("Remove bill items?") },
+            text = { Text("All ${state.expenseItems.size} items will be removed. Their total stays as the amount.") },
+            confirmButton = { Button(onClick = { viewModel.onClearItems(type); pendingSplitType = null }) { Text("Remove items") } },
+            dismissButton = { TextButton(onClick = { pendingSplitType = null }) { Text("Keep items") } }
+        )
+    }
+
+    if (showDeleteDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteDialog = false },
+            title = { Text("Delete expense?") },
+            text = { Text("“${state.description}” will be permanently deleted.") },
+            confirmButton = {
+                Button(
+                    onClick = { showDeleteDialog = false; viewModel.deleteExpense() },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError)
+                ) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { showDeleteDialog = false }) { Text("Cancel") } }
+        )
+    }
+}
+
+// ── Amount hero ───────────────────────────────────────────────────────────────
+
+@Composable
+private fun AmountHero(amount: String, onAmountChange: (String) -> Unit, currencySymbol: String) {
+    HeroCard(Modifier.fillMaxWidth()) {
+        Text("Amount", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+        OutlinedTextField(
+            value = amount,
+            onValueChange = { v -> sanitizeDecimalInput(v)?.let(onAmountChange) },
+            prefix = { Text(currencySymbol, style = MonoHero, color = MaterialTheme.colorScheme.primary) },
+            placeholder = {
+                Text("0.00", style = MonoHero, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+            },
+            textStyle = MonoHero.copy(color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true,
+            colors = OutlinedTextFieldDefaults.colors(
+                unfocusedBorderColor = Color.Transparent,
+                focusedBorderColor = Color.Transparent,
+                focusedContainerColor = Color.Transparent,
+                unfocusedContainerColor = Color.Transparent,
+                cursorColor = MaterialTheme.colorScheme.primary,
+            ),
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@Composable
+private fun ComputedAmountHero(total: Double, currencySymbol: String) {
+    HeroCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("TOTAL FROM ITEMS", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            MoneyText(total, currencySymbol, style = MonoHero)
+            Text("Calculated from the bill items below", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+// ── Split selector ────────────────────────────────────────────────────────────
+
+/** Equal | Percent | Amount | Itemised — segmented, or wrapping chips at large font sizes. */
+@Composable
+private fun SplitChoiceSelector(selected: SplitChoice, onSelect: (SplitChoice) -> Unit) {
+    if (LocalDensity.current.fontScale >= 1.3f) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SplitChoice.entries.forEach { c ->
+                FilterChip(
+                    selected = c == selected, onClick = { onSelect(c) },
+                    label = { Text(c.label) }, shape = ShapeFull
                 )
-
-                state.error?.let { err ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(NeonRedDim, RoundedCornerShape(8.dp))
-                            .border(1.dp, NeonRed.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Filled.Error, contentDescription = null, tint = NeonRed, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(err, style = MaterialTheme.typography.bodySmall, color = NeonRed)
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 52.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (!state.isLoading) Text1 else Surface3)
-                        .clickable(enabled = !state.isLoading, role = Role.Button) { viewModel.saveExpense() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (state.isLoading) {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp), color = NeonGreen, strokeWidth = 2.dp)
-                    } else {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Filled.Save, contentDescription = null, tint = Bg, modifier = Modifier.size(18.dp))
-                            Text(
-                                if (viewModel.isEditing) "Save Changes" else "Save Expense",
-                                style = MaterialTheme.typography.titleSmall, color = Bg, fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(40.dp))
             }
         }
+    } else {
+        FsSegmented(SplitChoice.entries, selected, onSelect, label = { it.label })
     }
 }
 
-// ── Computed total (item-mode) ────────────────────────────────────────────────
+// ── Bill items ────────────────────────────────────────────────────────────────
 
 @Composable
-private fun ComputedAmountDisplay(total: Double, currencySymbol: String) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Surface2, RoundedCornerShape(14.dp))
-            .border(1.dp, Border, RoundedCornerShape(14.dp))
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text("TOTAL FROM ITEMS", style = MaterialTheme.typography.labelSmall,
-            color = Text3, letterSpacing = 1.2.sp)
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(currencySymbol, style = MaterialTheme.typography.headlineLarge,
-                color = NeonGreen, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.width(4.dp))
-            Text(
-                "%.2f".format(total),
-                style = MaterialTheme.typography.headlineLarge,
-                fontWeight = FontWeight.Bold,
-                color = Text1
-            )
-        }
-        Text("Auto-calculated from bill items below",
-            style = MaterialTheme.typography.labelSmall, color = Text3)
-    }
-}
-
-// ── Bill items section ────────────────────────────────────────────────────────
-
-@Composable
-private fun ExpenseItemsSection(
+private fun ItemsEditor(
     items: List<ItemFormState>,
     members: List<Member>,
     currencySymbol: String,
@@ -364,32 +357,16 @@ private fun ExpenseItemsSection(
     onAdjustmentToggle: (Int) -> Unit,
     onProportionalToggle: () -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-
-        // Section header
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                if (items.isEmpty()) "BILL ITEMS (OPTIONAL)"
-                else "BILL ITEMS  ·  ${items.size}  ·  ${formatCurrency(items.sumOf { it.parsedAmount }, currencySymbol)}",
-                style = MaterialTheme.typography.labelSmall,
-                color = Text3,
-                letterSpacing = 0.8.sp,
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        if (items.isNotEmpty()) {
-            ProportionalAdjustmentsToggle(
-                checked         = proportionalMode,
-                adjustmentCount = items.count { it.isAdjustment },
-                onToggle        = onProportionalToggle
-            )
-        }
-
-        // Item rows
+    Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+        SectionLabel("Bill items · ${items.size}", trailing = {
+            Text(formatCurrency(items.sumOf { it.parsedAmount }, currencySymbol), style = MonoCaption,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        })
+        ProportionalAdjustmentsToggle(
+            checked = proportionalMode,
+            adjustmentCount = items.count { it.isAdjustment },
+            onToggle = onProportionalToggle
+        )
         items.forEachIndexed { index, item ->
             BillItemRow(
                 item              = item,
@@ -407,130 +384,11 @@ private fun ExpenseItemsSection(
                 onRemove          = { onRemoveItem(index) }
             )
         }
-
-        // Add item button
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Surface2, RoundedCornerShape(10.dp))
-                .border(
-                    1.dp,
-                    if (items.isEmpty()) Border else BorderHi,
-                    RoundedCornerShape(10.dp)
-                )
-                .clip(RoundedCornerShape(10.dp))
-                .clickable(role = Role.Button, onClick = onAddItem)
-                .heightIn(min = MinTouchTarget)
-                .padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            Icon(Icons.Filled.Add, contentDescription = null,
-                tint = if (items.isEmpty()) Text3 else NeonGreen,
-                modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(
-                if (items.isEmpty()) "Add Bill Items" else "Add Item",
-                color = if (items.isEmpty()) Text3 else NeonGreen,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold
-            )
-        }
+        OutlinedPillButton("Add item", onAddItem, Modifier.fillMaxWidth(), icon = Icons.Outlined.Add)
     }
 }
 
-
-// ── Amount field (manual mode) ────────────────────────────────────────────────
-
-@Composable
-private fun AmountField(
-    amount: String,
-    onAmountChange: (String) -> Unit,
-    currencySymbol: String
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Surface2, RoundedCornerShape(14.dp))
-            .border(1.dp, Border, RoundedCornerShape(14.dp))
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text("AMOUNT", style = MaterialTheme.typography.labelSmall, color = Text3, letterSpacing = 1.2.sp)
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                currencySymbol,
-                style = MaterialTheme.typography.headlineLarge,
-                color = NeonGreen,
-                fontWeight = FontWeight.Bold
-            )
-            Spacer(Modifier.width(4.dp))
-            OutlinedTextField(
-                value = amount,
-                onValueChange = { v -> sanitizeDecimalInput(v)?.let(onAmountChange) },
-                placeholder = { Text("0.00", style = MaterialTheme.typography.headlineLarge, color = Text3) },
-                textStyle = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold, color = NeonGreen),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    unfocusedBorderColor    = Color.Transparent,
-                    focusedBorderColor      = Color.Transparent,
-                    cursorColor             = NeonGreen,
-                    focusedTextColor        = NeonGreen,
-                    unfocusedTextColor      = NeonGreen,
-                    focusedContainerColor   = Color.Transparent,
-                    unfocusedContainerColor = Color.Transparent,
-                ),
-                modifier = Modifier.weight(1f)
-            )
-        }
-    }
-}
-
-
-
-@Composable
-private fun SplitTypeSelector(selected: SplitType, onSelect: (SplitType) -> Unit) {
-    Column {
-        Text("SPLIT TYPE", style = MaterialTheme.typography.labelSmall, color = Text3, letterSpacing = 0.8.sp)
-        Spacer(Modifier.height(8.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Surface3, RoundedCornerShape(10.dp))
-                .border(1.dp, Border, RoundedCornerShape(10.dp))
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            SplitType.entries.forEach { type ->
-                val isSelected = selected == type
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .background(if (isSelected) Surface1 else Color.Transparent, RoundedCornerShape(8.dp))
-                        .border(if (isSelected) 1.dp else 0.dp, if (isSelected) BorderHi else Color.Transparent, RoundedCornerShape(8.dp))
-                        .clip(RoundedCornerShape(8.dp))
-                        .selectable(selected = isSelected, role = Role.RadioButton) { onSelect(type) }
-                        .heightIn(min = MinTouchTarget)
-                        .padding(vertical = 8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        when (type) {
-                            SplitType.EQUAL      -> "Equal"
-                            SplitType.PERCENTAGE -> "Percent"
-                            SplitType.AMOUNT     -> "Amount"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (isSelected) Text1 else Text3,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
-                    )
-                }
-            }
-        }
-    }
-}
+// ── Standard split ────────────────────────────────────────────────────────────
 
 @Composable
 private fun MemberSplitSection(
@@ -548,65 +406,48 @@ private fun MemberSplitSection(
         val cents = amount.takeIf { it > 0 }?.toCents() ?: 0L
         splitEvenly(cents, members.map { it.id }.filter { it in selectedIds })
     }
-    Column {
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("SPLIT AMONG", style = MaterialTheme.typography.labelSmall, color = Text3, letterSpacing = 0.8.sp)
-            Spacer(Modifier.weight(1f))
+    Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+        SectionLabel("Split among · ${selectedIds.size} of ${members.size}", trailing = {
             if (splitType == SplitType.EQUAL && selectedIds.isNotEmpty() && amount > 0) {
-                Text(
-                    "${formatCurrency(amount / selectedIds.size, currencySymbol)}/person",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = NeonGreen
-                )
+                Text("${formatCurrency(amount / selectedIds.size, currencySymbol)} / person", style = MonoCaption,
+                    color = MaterialTheme.colorScheme.primary)
             }
-        }
-        Spacer(Modifier.height(8.dp))
-
-        members.forEach { member ->
-            val isSelected = member.id in selectedIds
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 3.dp)
-                    .background(Surface2, RoundedCornerShape(10.dp))
-                    .border(1.dp, if (isSelected) BorderHi else Border, RoundedCornerShape(10.dp))
-                    .alpha(if (isSelected) 1f else 0.55f)
-                    .toggleable(value = isSelected, role = Role.Checkbox) { onToggleMember(member.id) }
-                    .heightIn(min = MinTouchTarget)
-                    .padding(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(18.dp)
-                        .background(if (isSelected) NeonGreenDim else Surface3, RoundedCornerShape(4.dp))
-                        .border(1.dp, if (isSelected) NeonGreen else Border, RoundedCornerShape(4.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (isSelected) Icon(Icons.Filled.Check, contentDescription = null, tint = NeonGreen, modifier = Modifier.size(12.dp))
-                }
-                Spacer(Modifier.width(10.dp))
-                Box(
-                    modifier = Modifier.size(28.dp).background(Color(member.avatarColor), CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(member.name.first().uppercase(), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 9.sp)
-                }
-                Spacer(Modifier.width(8.dp))
-                Text(member.name, style = MaterialTheme.typography.bodySmall, color = Text1, modifier = Modifier.weight(1f))
-
-                if (isSelected && splitType != SplitType.EQUAL) {
-                    OutlinedTextField(
-                        value = customSplits[member.id] ?: "",
-                        onValueChange = { v -> sanitizeDecimalInput(v)?.let { onCustomSplitChange(member.id, it) } },
-                        suffix = { Text(if (splitType == SplitType.PERCENTAGE) "%" else currencySymbol, color = Text3) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        colors = darkFieldColors(),
-                        modifier = Modifier.width(90.dp)
-                    )
-                } else if (isSelected && amount > 0) {
-                    Text(formatCurrency((evenShares[member.id] ?: 0L).centsToAmount(), currencySymbol), style = MaterialTheme.typography.bodySmall, color = NeonGreen)
+        })
+        FsCard(Modifier.fillMaxWidth()) {
+            Column {
+                members.forEachIndexed { i, member ->
+                    if (i > 0) Hairline(Modifier.padding(horizontal = 12.dp))
+                    val isSelected = member.id in selectedIds
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .toggleable(value = isSelected, role = Role.Checkbox) { onToggleMember(member.id) }
+                            .heightIn(min = 56.dp)
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(checked = isSelected, onCheckedChange = null, modifier = Modifier.padding(horizontal = 12.dp))
+                        MemberAvatar(member.name, member.avatarColor, size = 32.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text(member.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                            color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (isSelected && splitType != SplitType.EQUAL) {
+                            OutlinedTextField(
+                                value = customSplits[member.id] ?: "",
+                                onValueChange = { v -> sanitizeDecimalInput(v)?.let { onCustomSplitChange(member.id, it) } },
+                                placeholder = { Text("0", style = MonoAmount) },
+                                suffix = { Text(if (splitType == SplitType.PERCENTAGE) "%" else currencySymbol, style = MonoCaption) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true, shape = ShapeDefault, colors = fsFieldColors(),
+                                textStyle = MonoAmount.copy(textAlign = TextAlign.End),
+                                modifier = Modifier.width(112.dp).padding(end = 8.dp)
+                            )
+                        } else if (isSelected && amount > 0) {
+                            Text(formatCurrency((evenShares[member.id] ?: 0L).centsToAmount(), currencySymbol),
+                                style = MonoAmount, modifier = Modifier.padding(end = 12.dp))
+                        }
+                    }
                 }
             }
         }
