@@ -44,7 +44,27 @@ class AppSettingsManager(context: Context) {
         _myName.value = trimmed
     }
 
+    /** Settings › Theme: "SYSTEM" (default), "LIGHT" or "DARK" — a [com.splitexpense.ui.theme.ThemeMode] name. */
+    private val _themeMode = MutableStateFlow(prefs.getString(KEY_THEME, "SYSTEM") ?: "SYSTEM")
+    val themeMode: StateFlow<String> = _themeMode.asStateFlow()
+
+    fun setThemeMode(mode: String) {
+        prefs.edit().putString(KEY_THEME, mode).apply()
+        _themeMode.value = mode
+    }
+
+    /** Settings › Match wallpaper colours (Material You, Android 12+). Money colours stay fixed. */
+    private val _dynamicColor = MutableStateFlow(prefs.getBoolean(KEY_DYNAMIC, false))
+    val dynamicColor: StateFlow<Boolean> = _dynamicColor.asStateFlow()
+
+    fun setDynamicColor(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DYNAMIC, enabled).apply()
+        _dynamicColor.value = enabled
+    }
+
     companion object {
+        private const val KEY_THEME = "theme_mode"
+        private const val KEY_DYNAMIC = "dynamic_color"
         private const val KEY_MY_NAME = "my_name"
         private const val KEY_CURRENCY = "app_currency_code"
         private const val DEFAULT_CURRENCY = "INR"

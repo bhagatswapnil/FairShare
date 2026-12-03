@@ -4,31 +4,39 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.splitexpense.data.db.entity.Member
 import com.splitexpense.data.db.entity.MemberAccount
+import com.splitexpense.data.model.MemberBalance
+import com.splitexpense.data.model.formatMoney
+import com.splitexpense.data.model.toCents
 import com.splitexpense.ui.components.*
 import com.splitexpense.ui.theme.*
 
-/** One row of the Members tab: a solo member, or a linked account with its members. */
-private sealed interface MemberEntry {
-    data class Solo(val member: Member) : MemberEntry
-    data class Linked(val account: MemberAccount, val members: List<Member>) : MemberEntry
-}
-
+/**
+ * D1 — Members: Add member / Link members pills (Link only with ≥ 2 solo members), one card of
+ * solo members (avatar, name, signed balance, lock or remove), then a card per linked account
+ * (header tile with the account's balance, rename and unlink, then indented member rows), and the
+ * footnote about locked members.
+ */
 @Composable
 internal fun MembersTab(
     groupId: String,
@@ -36,6 +44,11 @@ internal fun MembersTab(
     members: List<Member>,
     accounts: List<MemberAccount>,
     membersWithExpenses: Set<String>,
+    /** Per-member balances (unmerged), for solo rows. */
+    balances: List<MemberBalance>,
+    /** Account-merged balances, for linked-account headers. */
+    accountBalances: List<MemberBalance>,
+    currencySymbol: String,
     onAddMember: () -> Unit,
     onDeleteMember: (Member) -> Unit,
     onLinkMembers: (name: String, memberIds: List<String>) -> Unit,
@@ -43,26 +56,16 @@ internal fun MembersTab(
     onUnlinkAccount: (MemberAccount) -> Unit
 ) {
     // Same grouping rule as mergeBalancesByAccount: an accountId shared by < 2 members is solo.
-    val entries = remember(members, accounts) {
+    val (soloMembers, linkedAccounts) = remember(members, accounts) {
         val accountById = accounts.associateBy { it.id }
-        val linked = members.filter { it.accountId != null }
-            .groupBy { it.accountId!! }
-            .filterValues { it.size >= 2 }
-        val emitted = mutableSetOf<String>()
-        members.mapNotNull { m ->
-            val accountId = m.accountId
-            val accountMembers = if (accountId != null) linked[accountId] else null
-            if (accountId == null || accountMembers == null) return@mapNotNull MemberEntry.Solo(m)
-            if (!emitted.add(accountId)) return@mapNotNull null
-            MemberEntry.Linked(
-                // Synthesised fallback keeps the card usable if the account row is missing.
-                account = accountById[accountId]
-                    ?: MemberAccount(accountId, groupId, accountMembers.joinToString(" & ") { it.name }),
-                members = accountMembers
-            )
-        }
+        val linked = members.filter { it.accountId != null }.groupBy { it.accountId!! }.filterValues { it.size >= 2 }
+        val solo = members.filter { it.accountId == null || it.accountId !in linked }
+        solo to linked.map { (accountId, accountMembers) ->
+            // Synthesised fallback keeps the card usable if the account row is missing.
+            (accountById[accountId] ?: MemberAccount(accountId, groupId, accountMembers.joinToString(" & ") { it.name })) to accountMembers
+        }.sortedBy { it.first.name.lowercase() }
     }
-    val soloMembers = remember(entries) { entries.filterIsInstance<MemberEntry.Solo>().map { it.member } }
+    val balanceById = remember(balances) { balances.associate { it.memberId to it.netBalance } }
 
     // Ids, not entities, so the dialogs survive rotation (see GroupScreen).
     var deletePendingId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -70,53 +73,79 @@ internal fun MembersTab(
     var renameTargetId by rememberSaveable { mutableStateOf<String?>(null) }
     var unlinkTargetId by rememberSaveable { mutableStateOf<String?>(null) }
     val deletePending = members.find { it.id == deletePendingId }
-    val linkedEntries = entries.filterIsInstance<MemberEntry.Linked>()
-    val renameTarget = linkedEntries.find { it.account.id == renameTargetId }?.account
-    val unlinkTarget = linkedEntries.find { it.account.id == unlinkTargetId }
+    val renameTarget = linkedAccounts.find { it.first.id == renameTargetId }?.first
+    val unlinkTarget = linkedAccounts.find { it.first.id == unlinkTargetId }
 
     LazyColumn(
-        contentPadding = PaddingValues(start = Space.page, end = Space.page, top = Space.sm, bottom = Space.xl),
-        verticalArrangement = Arrangement.spacedBy(Space.xs),
+        contentPadding = PaddingValues(start = Space.page, end = Space.page, top = 14.dp, bottom = Space.xl),
+        verticalArrangement = Arrangement.spacedBy(Space.cardGap),
         modifier = Modifier.fillMaxSize()
     ) {
         item(key = "ctas") {
-            Row(Modifier.fillMaxWidth().padding(bottom = Space.xxs), horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-                TonalPillButton("Add member", onAddMember, Modifier.weight(1f), icon = Icons.Outlined.PersonAdd)
-                if (soloMembers.size >= 2) {
-                    OutlinedPillButton("Link members", { showLinkSheet = true }, Modifier.weight(1f), icon = Icons.Outlined.Link)
+            val canLink = soloMembers.size >= 2
+            if (LocalDensity.current.fontScale >= 1.3f) {
+                // Stacked at large font sizes so neither label is squeezed.
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PillButton("Add member", onAddMember, Modifier.fillMaxWidth(), style = PillStyle.Outlined,
+                        size = PillSize.Medium, icon = Lucide.UserPlus)
+                    if (canLink) PillButton("Link members", { showLinkSheet = true }, Modifier.fillMaxWidth(),
+                        style = PillStyle.Outlined, size = PillSize.Medium, icon = Lucide.Link)
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PillButton("Add member", onAddMember, Modifier.weight(1f), style = PillStyle.Outlined,
+                        size = PillSize.Medium, icon = Lucide.UserPlus)
+                    if (canLink) PillButton("Link members", { showLinkSheet = true }, Modifier.weight(1f),
+                        style = PillStyle.Outlined, size = PillSize.Medium, icon = Lucide.Link)
                 }
             }
         }
         if (members.isEmpty()) {
             item(key = "empty") {
-                EmptyState(Icons.Outlined.Groups, "No members yet", "Add the people you split costs with.")
+                FairEmptyState(Lucide.Users, "No members yet", "Add the people you split costs with.")
             }
         }
-        items(entries, key = {
-            when (it) {
-                is MemberEntry.Solo   -> it.member.id
-                is MemberEntry.Linked -> "acct_${it.account.id}"
-            }
-        }) { entry ->
-            when (entry) {
-                is MemberEntry.Solo -> FsCard(Modifier.fillMaxWidth()) {
-                    MemberRow(
-                        member          = entry.member,
-                        isMe            = entry.member.id == meId,
-                        hasExpenses     = entry.member.id in membersWithExpenses,
-                        onDeleteRequest = { deletePendingId = entry.member.id },
-                        modifier        = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp)
-                    )
+        if (soloMembers.isNotEmpty()) {
+            item(key = "solo") {
+                FairCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
+                    soloMembers.forEachIndexed { i, member ->
+                        if (i > 0) FairDivider()
+                        MemberRow(
+                            member = member,
+                            isMe = member.id == meId,
+                            balance = balanceById[member.id],
+                            currencySymbol = currencySymbol,
+                            hasExpenses = member.id in membersWithExpenses,
+                            onDeleteRequest = { deletePendingId = member.id },
+                        )
+                    }
                 }
-                is MemberEntry.Linked -> LinkedAccountCard(
-                    account             = entry.account,
-                    meId                = meId,
-                    members             = entry.members,
-                    membersWithExpenses = membersWithExpenses,
-                    onRename            = { renameTargetId = entry.account.id },
-                    onUnlink            = { unlinkTargetId = entry.account.id },
-                    onDeleteRequest     = { deletePendingId = it.id }
-                )
+            }
+        }
+        items(linkedAccounts, key = { "acct_${it.first.id}" }) { (account, accountMembers) ->
+            LinkedAccountCard(
+                account = account,
+                meId = meId,
+                members = accountMembers,
+                balance = accountBalances.firstOrNull { b -> accountMembers.any { it.id in b.memberIds } }?.netBalance,
+                currencySymbol = currencySymbol,
+                membersWithExpenses = membersWithExpenses,
+                onRename = { renameTargetId = account.id },
+                onUnlink = { unlinkTargetId = account.id },
+                onDeleteRequest = { deletePendingId = it.id }
+            )
+        }
+        if (members.any { it.id in membersWithExpenses }) {
+            item(key = "footnote") {
+                Row(
+                    Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Lucide.Lock, contentDescription = null, tint = MaterialTheme.palette.ink2, modifier = Modifier.size(16.dp))
+                    Text("Members with expenses can't be removed", style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                        color = MaterialTheme.palette.ink2)
+                }
             }
         }
     }
@@ -124,26 +153,28 @@ internal fun MembersTab(
     if (showLinkSheet) {
         LinkMembersSheet(
             candidates = soloMembers,
-            onDismiss  = { showLinkSheet = false },
-            onLink     = { name, ids -> onLinkMembers(name, ids); showLinkSheet = false }
+            meId = meId,
+            onDismiss = { showLinkSheet = false },
+            onLink = { name, ids -> onLinkMembers(name, ids); showLinkSheet = false }
         )
     }
 
     renameTarget?.let { account ->
         RenameAccountDialog(
             initialName = account.name,
-            onDismiss   = { renameTargetId = null },
-            onSave      = { name -> onRenameAccount(account, name); renameTargetId = null }
+            onDismiss = { renameTargetId = null },
+            onSave = { name -> onRenameAccount(account, name); renameTargetId = null }
         )
     }
 
-    unlinkTarget?.let { entry ->
+    unlinkTarget?.let { (account, accountMembers) ->
         DestructiveDialog(
             title = "Unlink account?",
-            text = "“${entry.account.name}” will be split back into individual members who settle up separately. " +
-                "Settlements already recorded for this account stay against ${entry.members.first().name}.",
+            text = "“${account.name}” will be split back into individual members who settle up separately. " +
+                "Settlements already recorded for this account stay against ${accountMembers.first().name}.",
             confirm = "Unlink",
-            onConfirm = { onUnlinkAccount(entry.account); unlinkTargetId = null },
+            icon = Lucide.Unlink,
+            onConfirm = { onUnlinkAccount(account); unlinkTargetId = null },
             onDismiss = { unlinkTargetId = null }
         )
     }
@@ -159,102 +190,135 @@ internal fun MembersTab(
     }
 }
 
-/** Linked members who settle up as one party: header, then each member. */
+/** Signed balance, 15/600: "+₹19,006.87" owed (green), "−₹6,248.98" owes (red); nothing when square. */
+@Composable
+private fun SignedBalance(balance: Double?, currencySymbol: String) {
+    if (balance == null || balance.toCents() == 0L) return
+    Text(
+        formatMoney(balance, currencySymbol, signed = true),
+        style = NumBody,
+        color = MaterialTheme.money.forBalance(balance) ?: MaterialTheme.palette.ink,
+        maxLines = 1
+    )
+}
+
+/** Header tile of a linked account, then its members indented. */
 @Composable
 private fun LinkedAccountCard(
     account: MemberAccount,
     meId: String?,
     members: List<Member>,
+    balance: Double?,
+    currencySymbol: String,
     membersWithExpenses: Set<String>,
     onRename: () -> Unit,
     onUnlink: () -> Unit,
     onDeleteRequest: (Member) -> Unit
 ) {
-    FsCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(start = 12.dp, top = 8.dp, bottom = 12.dp, end = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(
-                    Modifier.size(44.dp).clip(ShapeDefault).background(MaterialTheme.colorScheme.secondaryContainer),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Outlined.Link, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
-                }
-                Column(Modifier.weight(1f)) {
-                    Text(account.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("Settles as one · ${members.size} members", style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                IconButton(onClick = onRename) { Icon(Icons.Outlined.Edit, contentDescription = "Rename ${account.name}") }
-                IconButton(onClick = onUnlink) { Icon(Icons.Outlined.LinkOff, contentDescription = "Unlink ${account.name}") }
+    val p = MaterialTheme.palette
+    FairCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
+        Row(
+            Modifier.fillMaxWidth().background(p.tile).padding(start = 14.dp, end = 6.dp, top = 14.dp, bottom = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(Modifier.size(40.dp).clip(CircleShape).background(p.card), contentAlignment = Alignment.Center) {
+                Icon(Lucide.Link, contentDescription = null, tint = p.ink, modifier = Modifier.size(22.dp))
             }
-            Column(
-                Modifier.fillMaxWidth().padding(end = 8.dp).clip(ShapeDefault).background(MaterialTheme.colorScheme.surfaceContainerLow),
-            ) {
-                members.forEachIndexed { i, member ->
-                    if (i > 0) Hairline(Modifier.padding(horizontal = 12.dp))
-                    MemberRow(
-                        member          = member,
-                        isMe            = member.id == meId,
-                        hasExpenses     = member.id in membersWithExpenses,
-                        onDeleteRequest = { onDeleteRequest(member) },
-                        avatarSize      = 32.dp,
-                        modifier        = Modifier.padding(start = 12.dp, top = 4.dp, bottom = 4.dp)
-                    )
-                }
+            Column(Modifier.weight(1f)) {
+                Text(account.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+                Text("Settles as one · ${members.size} members",
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp), color = p.ink2)
             }
+            SignedBalance(balance, currencySymbol)
+            IconButton(onClick = onRename, modifier = Modifier.width(40.dp)) {
+                Icon(Lucide.Pencil, contentDescription = "Rename ${account.name}", tint = p.ink)
+            }
+            IconButton(onClick = onUnlink, modifier = Modifier.width(40.dp)) {
+                Icon(Lucide.Unlink, contentDescription = "Unlink ${account.name}", tint = p.ink)
+            }
+        }
+        members.forEach { member ->
+            FairDivider()
+            MemberRow(
+                member = member,
+                isMe = member.id == meId,
+                balance = null,
+                currencySymbol = currencySymbol,
+                hasExpenses = member.id in membersWithExpenses,
+                onDeleteRequest = { onDeleteRequest(member) },
+                avatarSize = 34.dp,
+                nested = true,
+            )
         }
     }
 }
 
+/** Avatar, name ("(you)" in ink2), optional email, signed balance, then a lock or a remove ✕. */
 @Composable
 private fun MemberRow(
     member: Member,
     isMe: Boolean,
+    balance: Double?,
+    currencySymbol: String,
     hasExpenses: Boolean,
     onDeleteRequest: () -> Unit,
-    modifier: Modifier = Modifier,
-    avatarSize: androidx.compose.ui.unit.Dp = 44.dp,
+    avatarSize: Dp = 40.dp,
+    nested: Boolean = false,
 ) {
+    val p = MaterialTheme.palette
     Row(
-        modifier.fillMaxWidth(),
+        Modifier
+            .fillMaxWidth()
+            .padding(start = if (nested) 30.dp else 14.dp, end = 8.dp, top = if (nested) 10.dp else 12.dp, bottom = if (nested) 10.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        MemberAvatar(member.name, member.avatarColor, size = avatarSize)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(member.name, style = MaterialTheme.typography.titleSmall, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                if (isMe) TonePill("You", MaterialTheme.fs.income, textStyle = MaterialTheme.typography.labelSmall, shape = ShapeSm)
+        Avatar(member.name, size = avatarSize, isYou = isMe)
+        Column(Modifier.weight(1f)) {
+            Row {
+                Text(
+                    member.name,
+                    style = if (nested) MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp)
+                        else MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
+                )
+                if (isMe) {
+                    Text(" (you)", style = if (nested) MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp)
+                        else MaterialTheme.typography.bodyLarge, color = p.ink2)
+                }
             }
             if (member.email.isNotBlank()) {
-                Text(member.email, style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(member.email, style = MaterialTheme.typography.bodySmall, color = p.ink2,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
+        SignedBalance(balance, currencySymbol)
         // Members on any expense, split or settlement can't be removed.
         if (hasExpenses) {
-            Box(Modifier.size(MinTouchTarget), contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.Lock, contentDescription = "${member.name} has expenses and can't be removed",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+            Box(
+                Modifier.size(44.dp).semantics { contentDescription = "${member.name} has expenses and can't be removed" },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Lucide.Lock, contentDescription = null, tint = p.ink2, modifier = Modifier.size(22.dp))
             }
         } else {
-            IconButton(onClick = onDeleteRequest) {
-                Icon(Icons.Outlined.PersonRemove, contentDescription = "Remove ${member.name}",
-                    tint = MaterialTheme.colorScheme.error)
+            IconButton(onClick = onDeleteRequest, modifier = Modifier.size(44.dp)) {
+                Icon(Lucide.X, contentDescription = "Remove ${member.name}", tint = p.ink2)
             }
         }
     }
 }
 
-/** Bottom sheet: pick solo members and name the account they'll settle up as. */
-@OptIn(ExperimentalMaterial3Api::class)
+/** D3 — pick solo members (checkbox list in a tile) and name the account they'll settle up as. */
 @Composable
 private fun LinkMembersSheet(
     candidates: List<Member>,
+    meId: String?,
     onDismiss: () -> Unit,
     onLink: (name: String, memberIds: List<String>) -> Unit
 ) {
+    val p = MaterialTheme.palette
     var selected by rememberSaveable { mutableStateOf(setOf<String>()) }
     var name by rememberSaveable { mutableStateOf("") }
     // Name auto-fills from the selection ("A & B") until the user types their own.
@@ -265,65 +329,53 @@ private fun LinkMembersSheet(
         if (!nameEdited) name = candidates.filter { it.id in selected }.joinToString(" & ") { it.name }
     }
 
-    ModalBottomSheet(
+    FairBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surfaceContainer,
-        scrimColor = MaterialTheme.colorScheme.scrim.copy(alpha = Motion.SCRIM_ALPHA),
-    ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = Space.lg)
-                .padding(bottom = Space.lg)
-                .imePadding(),
-            verticalArrangement = Arrangement.spacedBy(Space.md)
-        ) {
-            Text("Link members", style = MaterialTheme.typography.headlineSmall)
-            Text("Linked members keep their own share of each expense but settle up as one account — handy for couples or households.",
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it; nameEdited = it.isNotEmpty() },
-                label = { Text("Account name *") },
-                placeholder = { Text("e.g. The Bhagats") },
-                singleLine = true, shape = ShapeDefault, colors = fsFieldColors(),
-                modifier = Modifier.fillMaxWidth()
+        title = "Link members",
+        actions = {
+            SheetActions(
+                confirmText = "Link",
+                confirmIcon = Lucide.Link,
+                onConfirm = { onLink(name.trim(), candidates.filter { it.id in selected }.map { it.id }) },
+                onCancel = onDismiss,
+                confirmEnabled = selected.size >= 2 && name.isNotBlank(),
             )
-            FsCard(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainerHigh, border = false) {
-                Column {
-                    candidates.forEachIndexed { i, member ->
-                        if (i > 0) Hairline(Modifier.padding(horizontal = 16.dp))
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                // Whole row is one checkbox for TalkBack ("Priya, checkbox, checked").
-                                .toggleable(value = member.id in selected, role = Role.Checkbox) { toggle(member.id) }
-                                .heightIn(min = 56.dp)
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            MemberAvatar(member.name, member.avatarColor, size = 36.dp)
-                            Text(member.name, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f),
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Checkbox(checked = member.id in selected, onCheckedChange = null)
-                        }
+        }
+    ) {
+        Text(
+            "Linked members settle as one account, for couples or families who pay together.",
+            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp), color = p.ink2
+        )
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.tile)) {
+            candidates.forEachIndexed { i, member ->
+                if (i > 0) FairDivider()
+                val checked = member.id in selected
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        // Whole row is one checkbox for TalkBack ("Priya, checkbox, checked").
+                        .toggleable(value = checked, role = Role.Checkbox) { toggle(member.id) }
+                        .heightIn(min = 52.dp)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    FairCheckbox(checked)
+                    Avatar(member.name, size = 32.dp, container = p.card)
+                    Row(Modifier.weight(1f)) {
+                        Text(member.name, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        if (member.id == meId) Text(" (you)", style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp), color = p.ink2)
                     }
                 }
             }
-            Text(
-                if (selected.size < 2) "Pick at least two members." else "${selected.size} members will settle as one.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            PrimaryPillButton(
-                "Link ${if (selected.size >= 2) "${selected.size} members" else "members"}",
-                onClick = { onLink(name.trim(), candidates.filter { it.id in selected }.map { it.id }) },
-                enabled = selected.size >= 2 && name.isNotBlank(),
-                icon = Icons.Outlined.Link,
-                modifier = Modifier.fillMaxWidth()
-            )
         }
+        FairTextField(
+            value = name,
+            onValueChange = { name = it; nameEdited = it.isNotEmpty() },
+            label = if (nameEdited) "Account name *" else "Account name · auto-filled",
+            placeholder = "e.g. The Bhagats",
+            supporting = if (selected.size < 2) "Pick at least two members." else null,
+        )
     }
 }

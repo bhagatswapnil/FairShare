@@ -21,12 +21,12 @@ import com.splitexpense.data.db.entity.Group
 import com.splitexpense.data.db.entity.ItemSplitMode
 import com.splitexpense.data.db.entity.Member
 import com.splitexpense.data.db.entity.Settlement
+import com.splitexpense.data.db.entity.SplitType
 import com.splitexpense.data.model.DebtTransaction
 import com.splitexpense.data.model.MemberBalance
 import com.splitexpense.data.model.formatMoney
 import com.splitexpense.data.model.formatPercent
-import com.splitexpense.data.model.toWeightInput
-import com.splitexpense.ui.theme.categoryTileColors
+import com.splitexpense.data.model.formatShare
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -34,50 +34,64 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * A4 expense report in the app's light palette: page 1 is the summary (KPIs, member balances,
- * payments to settle, spending by category), pages 2+ the chronological expense ledger with every
- * split and bill item. Uses the bundled fonts (Plus Jakarta Sans titles, Instrument Sans text,
- * Spline Sans Mono figures) and the app's locale-independent money format.
+ * A4 expense report (J1 / J2), always in the light "Warm paper" palette.
+ *
+ * Page 1: ink header band (wordmark, "Expense Report", timestamp), the group with its period, three
+ * stat tiles, Member balances (Paid / Share / Balance, linked accounts with member sub-rows),
+ * Payments to settle (owe rows, then settled rows) and Spending by category (legend + donut, the
+ * same whole-percent rounding as the app). Category gets its own page when it doesn't fit.
+ *
+ * Page 2+: Expenses — Date · Expense ("Paid by X · Category") · Split summary · Amount, newest
+ * first. Itemised expenses expand into a Bill items sub-table (item · assigned to · amount, ∝ for
+ * proportional lines) ending in "Total from items". A final Total row closes the table.
+ *
+ * Archivo throughout (tabular figures); money via the app's locale-independent [formatMoney].
  */
 class PdfExporter(private val context: Context) {
 
-    // ── Page geometry ────────────────────────────────────────────────────────
-    private val PW = 595f       // A4 width  (pt)
-    private val PH = 842f       // A4 height (pt)
-    private val M  = 40f        // margin
-    private val CW = PW - 2 * M // content width
+    // ── Page geometry (pt) ───────────────────────────────────────────────────────────────────
+    private val PW = 595f
+    private val PH = 842f
+    private val M = 36f
+    private val CW = PW - 2 * M
+    private val BOTTOM = PH - 48f          // content must end above the footer
 
-    // ── Palette (the app's light theme) ──────────────────────────────────────
-    private val INK       = Color.parseColor("#18181B")
-    private val INK_MID   = Color.parseColor("#52525B")
-    private val INK_LIGHT = Color.parseColor("#71717A")
-    private val RULE      = Color.parseColor("#E4E4E7")
-    private val ROW_ALT   = Color.parseColor("#F4F4F5")
-    private val CHIP_BG   = Color.parseColor("#EEEEF0")
-    private val EMERALD   = Color.parseColor("#00633F")
-    private val EMERALD_SOFT = Color.parseColor("#C6FFDB")
-    private val GREEN     = Color.parseColor("#00633F")
-    private val GREEN_BG  = Color.parseColor("#D1F7E5")
-    private val RED       = Color.parseColor("#BA1A1A")
-    private val RED_BG    = Color.parseColor("#FDE8E8")
-    private val AMBER     = Color.parseColor("#92400E")
-    private val AMBER_BG  = Color.parseColor("#FEF3C7")
-    private val WHITE     = Color.WHITE
+    // ── Palette (light tokens) ───────────────────────────────────────────────────────────────
+    private val INK = Color.parseColor("#201E1D")
+    private val INK2 = Color.parseColor("#605D5D")
+    private val LINE = Color.parseColor("#E2E0E0")
+    private val TILE = Color.parseColor("#EFEEEE")
+    private val ON_INK = Color.parseColor("#F3F2F2")
+    private val ON_INK_SOFT = Color.parseColor("#C9C6C6")
+    private val ACCENT_ON_INK = Color.parseColor("#FF563C")
+    private val OWED = Color.parseColor("#1C6E3D")
+    private val OWED_BG = Color.parseColor("#E4F1E7")
+    private val OWE = Color.parseColor("#AE1800")
+    private val OWE_BG = Color.parseColor("#FFF2EF")
+    private val WHITE = Color.WHITE
 
-    private val dateFmt = SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
-    private val tsFmt   = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())
+    private val periodFmt = SimpleDateFormat("d MMM yyyy", Locale.getDefault())
+    private val dayFmt = SimpleDateFormat("d MMM", Locale.getDefault())
+    private val tsFmt = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())
+    private val stamp: String by lazy { tsFmt.format(Date()) }
 
-    // Bundled variable fonts; weight is applied per Paint with a 'wght' variation.
-    private val jakarta: Typeface by lazy { font(R.font.plus_jakarta_sans, Typeface.DEFAULT_BOLD) }
-    private val instrument: Typeface by lazy { font(R.font.instrument_sans, Typeface.DEFAULT) }
-    private val mono: Typeface by lazy { font(R.font.spline_sans_mono, Typeface.MONOSPACE) }
+    // Archivo (bundled), one static file per weight.
+    private val archivo: Map<Int, Typeface> by lazy {
+        mapOf(
+            400 to font(R.font.archivo_regular, Typeface.DEFAULT),
+            500 to font(R.font.archivo_medium, Typeface.DEFAULT),
+            600 to font(R.font.archivo_semibold, Typeface.DEFAULT_BOLD),
+            700 to font(R.font.archivo_bold, Typeface.DEFAULT_BOLD),
+            800 to font(R.font.archivo_extrabold, Typeface.DEFAULT_BOLD),
+        )
+    }
 
     private fun font(res: Int, fallback: Typeface): Typeface =
         runCatching { ResourcesCompat.getFont(context, res) }.getOrNull() ?: fallback
 
-    private enum class Face { TITLE, TEXT, MONO }
+    private fun archivoFor(weight: Int): Typeface = archivo.getValue(archivo.keys.minBy { kotlin.math.abs(it - weight) })
 
-    // ── Public API ───────────────────────────────────────────────────────────
+    // ── Public API ───────────────────────────────────────────────────────────────────────────
 
     fun export(
         group: Group,
@@ -94,9 +108,9 @@ class PdfExporter(private val context: Context) {
         currencySymbol: String = currencySymbolFor(group.currencyCode)
     ): Uri {
         val doc = PdfDocument()
-        val memberMap    = members.associateBy { it.id }
-        val splitsMap    = splits.groupBy { it.expenseId }
-        val itemsMap     = expenseItems.groupBy { it.expenseId }
+        val memberMap = members.associateBy { it.id }
+        val splitsMap = splits.groupBy { it.expenseId }
+        val itemsMap = expenseItems.groupBy { it.expenseId }
         val sharesByItem = itemShares.groupBy { it.itemId }
         // Each member's raw expense share (sum of their split amounts) — the Share column reflects
         // expense obligations, not the settlement-adjusted net balance.
@@ -105,7 +119,8 @@ class PdfExporter(private val context: Context) {
         val p1 = doc.startPage(PdfDocument.PageInfo.Builder(PW.toInt(), PH.toInt(), 1).create())
         val y = drawSummaryPage(p1.canvas, group, members, expenses, balances, debts, settlements, memberShareMap, currencySymbol)
         var nextPage = 2
-        if (categorySectionHeight(expenses) == 0f || y + categorySectionHeight(expenses) <= PH - 40f) {
+        val catH = categorySectionHeight(expenses)
+        if (catH == 0f || y + catH <= BOTTOM) {
             drawCategorySection(p1.canvas, y, expenses, currencySymbol)
             pageFooter(p1.canvas, 1)
             doc.finishPage(p1)
@@ -114,14 +129,14 @@ class PdfExporter(private val context: Context) {
             pageFooter(p1.canvas, 1)
             doc.finishPage(p1)
             val p2 = doc.startPage(PdfDocument.PageInfo.Builder(PW.toInt(), PH.toInt(), nextPage).create())
-            drawBand(p2.canvas, "Spending by category", "Page $nextPage")
-            drawCategorySection(p2.canvas, 86f, expenses, currencySymbol)
+            pageHeader(p2.canvas, group)
+            drawCategorySection(p2.canvas, 80f, expenses, currencySymbol)
             pageFooter(p2.canvas, nextPage)
             doc.finishPage(p2)
             nextPage++
         }
 
-        drawLedgerPages(doc, nextPage, expenses, splitsMap, memberMap, itemsMap, sharesByItem, currencySymbol)
+        drawExpensePages(doc, nextPage, group, expenses, splitsMap, memberMap, itemsMap, sharesByItem, currencySymbol)
 
         val fileName = "FairShare_${group.name.replace(Regex("[^A-Za-z0-9]"), "_")}.pdf"
         val file = File(context.cacheDir, fileName)
@@ -132,7 +147,7 @@ class PdfExporter(private val context: Context) {
 
     private fun money(amount: Double, symbol: String, signed: Boolean = false) = formatMoney(amount, symbol, signed)
 
-    // ── Page 1: summary ──────────────────────────────────────────────────────
+    // ── Page 1: summary ──────────────────────────────────────────────────────────────────────
 
     private fun drawSummaryPage(
         c: Canvas,
@@ -145,114 +160,106 @@ class PdfExporter(private val context: Context) {
         memberShares: Map<String, Double>,
         currencySymbol: String
     ): Float {
-        // Emerald header band
-        c.drawRect(0f, 0f, PW, 64f, fill(EMERALD))
-        c.drawText("FairShare", M, 30f, txt(WHITE, 16f, Face.TITLE, 700))
-        c.drawText("Expense report", M, 47f, txt(EMERALD_SOFT, 9f))
-        c.drawText("Generated ${tsFmt.format(Date())}", PW - M, 30f, txt(EMERALD_SOFT, 8f, right = true))
-        c.drawText("Amounts in $currencySymbol", PW - M, 47f, txt(EMERALD_SOFT, 8f, right = true))
+        // Ink header band: "Fair" + "Share" (accent), "Expense Report", timestamp.
+        c.drawRect(0f, 0f, PW, 67f, fill(INK))
+        val x = drawRun(c, "Fair", M, 31f, txt(WHITE, 15f, 800))
+        drawRun(c, "Share", x, 31f, txt(ACCENT_ON_INK, 15f, 800))
+        c.drawText("Expense Report", M, 49f, txt(ON_INK_SOFT, 9f))
+        c.drawText(stamp, PW - M, 49f, txt(ON_INK_SOFT, 9f, right = true))
 
-        var y = 102f
-        c.drawText(fit("${group.emoji}  ${group.name}", txt(INK, 22f, Face.TITLE, 700), CW), M, y, txt(INK, 22f, Face.TITLE, 700))
-        if (group.description.isNotBlank()) {
-            y += 18f
-            c.drawText(fit(group.description, txt(INK_MID, 10f), CW), M, y, txt(INK_MID, 10f))
+        // Group, description · period
+        var y = 117f
+        val titlePaint = txt(INK, 22f, 800)
+        c.drawText(fit("${group.emoji} ${group.name}", titlePaint, CW), M, y, titlePaint)
+        val period = if (expenses.isNotEmpty()) {
+            "${periodFmt.format(Date(expenses.minOf { it.date }))} – ${periodFmt.format(Date(expenses.maxOf { it.date }))}"
+        } else null
+        val sub = listOfNotNull(group.description.takeIf { it.isNotBlank() }, period).joinToString(" · ")
+        if (sub.isNotBlank()) {
+            y += 20f
+            c.drawText(fit(sub, txt(INK2, 10f), CW), M, y, txt(INK2, 10f))
         }
-        if (expenses.isNotEmpty()) {
-            y += 16f
-            val earliest = dateFmt.format(Date(expenses.minOf { it.date }))
-            val latest   = dateFmt.format(Date(expenses.maxOf { it.date }))
-            c.drawText("$earliest – $latest", M, y, txt(INK_LIGHT, 8.5f, Face.MONO))
-        }
-        y += 18f
+        y += 19f
 
-        // KPI strip
+        // Stat tiles
         val total = expenses.sumOf { it.amount }
-        val kpis = listOf(
-            "Total spent" to money(total, currencySymbol),
-            "Expenses" to "${expenses.size}",
-            "Members" to "${members.size}"
-        )
-        val kpiW = (CW - 2 * 8f) / 3f
-        kpis.forEachIndexed { i, (label, value) ->
-            val bx = M + i * (kpiW + 8f)
-            c.drawRoundRect(RectF(bx, y, bx + kpiW, y + 48f), 10f, 10f, fill(ROW_ALT))
-            c.drawText(fit(value, txt(INK, 15f, Face.MONO, 700), kpiW - 24f), bx + 12f, y + 24f, txt(INK, 15f, Face.MONO, 700))
-            c.drawText(label, bx + 12f, y + 39f, txt(INK_MID, 8f, weight = 600))
+        val tiles = listOf(money(total, currencySymbol) to "Total spent", "${expenses.size}" to "Expenses", "${members.size}" to "Members")
+        val tileW = (CW - 16f) / 3f
+        tiles.forEachIndexed { i, (value, label) ->
+            val bx = M + i * (tileW + 8f)
+            c.drawRoundRect(RectF(bx, y, bx + tileW, y + 59f), 10f, 10f, fill(TILE))
+            c.drawText(fit(value, txt(INK, 14f, 700), tileW - 24f), bx + 12f, y + 26f, txt(INK, 14f, 700))
+            c.drawText(label, bx + 12f, y + 45f, txt(INK2, 10f))
         }
-        y += 72f
+        y += 87f
 
         // ── Member balances ──
-        sectionTitle(c, y, "Member balances"); y += 18f
-        val colX = floatArrayOf(M + 8f, M + 260f, M + 380f, PW - M - 8f)
-        c.drawText("Member",  colX[0], y, txt(INK_LIGHT, 7.5f, weight = 600))
-        c.drawText("Paid",    colX[1], y, txt(INK_LIGHT, 7.5f, weight = 600, right = true))
-        c.drawText("Share",   colX[2], y, txt(INK_LIGHT, 7.5f, weight = 600, right = true))
-        c.drawText("Balance", colX[3], y, txt(INK_LIGHT, 7.5f, weight = 600, right = true))
-        y += 5f; rule(c, y, 0.5f); y += 13f
+        sectionTitle(c, y, "Member balances"); y += 27f
+        val colPaid = M + 285f
+        val colShare = M + 404f
+        val colBal = PW - M
+        c.drawText("Member", M, y, txt(INK2, 9.5f, 600))
+        c.drawText("Paid", colPaid, y, txt(INK2, 9.5f, 600, right = true))
+        c.drawText("Share", colShare, y, txt(INK2, 9.5f, 600, right = true))
+        c.drawText("Balance", colBal, y, txt(INK2, 9.5f, 600, right = true))
+        y += 10f; line(c, y, 1f, INK); y += 18f
 
-        val SUB_ROW_H = 13f   // linked-account member sub-row
         val memberNameById = members.associate { it.id to it.name }
-        for ((idx, bal) in balances.withIndex()) {
-            // Linked accounts get one indented sub-row per member beneath the account row.
-            val subRows = if (bal.memberIds.size > 1) bal.memberIds else emptyList()
-            if (idx % 2 == 1) c.drawRect(M, y - 11f, PW - M, y + 6f + subRows.size * SUB_ROW_H, fill(ROW_ALT))
+        for (bal in balances) {
             // A linked-account row covers several members — sum over all of them.
-            val paid  = expenses.filter { it.paidById in bal.memberIds }.sumOf { it.amount }
+            val paid = expenses.filter { it.paidById in bal.memberIds }.sumOf { it.amount }
             val share = bal.memberIds.sumOf { memberShares[it] ?: 0.0 }
             val (netTxt, netColor) = when {
-                bal.netBalance > 0.01  -> money(bal.netBalance, currencySymbol, signed = true) to GREEN
-                bal.netBalance < -0.01 -> money(bal.netBalance, currencySymbol) to RED
-                else                   -> "Settled" to INK_LIGHT
+                bal.netBalance > 0.01 -> money(bal.netBalance, currencySymbol, signed = true) to OWED
+                bal.netBalance < -0.01 -> money(bal.netBalance, currencySymbol) to OWE
+                else -> "Settled" to INK2
             }
-            c.drawText(fit(bal.memberName, txt(INK, 9f, weight = 600), colX[1] - colX[0] - 90f), colX[0], y, txt(INK, 9f, weight = 600))
-            c.drawText(money(paid, currencySymbol), colX[1], y, txt(INK_MID, 8.5f, Face.MONO, right = true))
-            c.drawText(money(share, currencySymbol), colX[2], y, txt(INK_MID, 8.5f, Face.MONO, right = true))
-            c.drawText(netTxt, colX[3], y, txt(netColor, 8.5f, Face.MONO, 700, right = true))
-            // Per-member Paid / Share; no Balance — the account settles as one.
-            subRows.forEach { memberId ->
-                y += SUB_ROW_H
-                val mPaid  = expenses.filter { it.paidById == memberId }.sumOf { it.amount }
-                val mShare = memberShares[memberId] ?: 0.0
-                c.drawText("· ${memberNameById[memberId] ?: "?"}", colX[0] + 12f, y, txt(INK_LIGHT, 8f))
-                c.drawText(money(mPaid, currencySymbol), colX[1], y, txt(INK_LIGHT, 7.5f, Face.MONO, right = true))
-                c.drawText(money(mShare, currencySymbol), colX[2], y, txt(INK_LIGHT, 7.5f, Face.MONO, right = true))
+            c.drawText(fit(bal.memberName, txt(INK, 10f), colPaid - M - 110f), M, y, txt(INK, 10f))
+            c.drawText(money(paid, currencySymbol), colPaid, y, txt(INK, 10f, right = true))
+            c.drawText(money(share, currencySymbol), colShare, y, txt(INK, 10f, right = true))
+            c.drawText(netTxt, colBal, y, txt(netColor, 10f, 700, right = true))
+            // Linked accounts: per-member Paid / Share; no Balance — the account settles as one.
+            if (bal.memberIds.size > 1) {
+                bal.memberIds.sortedBy { memberNameById[it] ?: "" }.forEach { memberId ->
+                    y += 16f
+                    val mPaid = expenses.filter { it.paidById == memberId }.sumOf { it.amount }
+                    c.drawText("· ${memberNameById[memberId] ?: "?"}", M + 10f, y, txt(INK2, 8.5f))
+                    c.drawText(money(mPaid, currencySymbol), colPaid, y, txt(INK2, 8.5f, right = true))
+                    c.drawText(money(memberShares[memberId] ?: 0.0, currencySymbol), colShare, y, txt(INK2, 8.5f, right = true))
+                }
             }
-            y += 18f
+            y += 10f; line(c, y, 0.75f, LINE); y += 16f
         }
-        y += 6f
+        y += 8f
 
         // ── Payments to settle ──
         if (debts.isNotEmpty() || settlements.isNotEmpty()) {
-            sectionTitle(c, y, "Payments to settle"); y += 16f
-            // Linked accounts read as plural: "Rahul & Neha owe Asha".
+            sectionTitle(c, y, "Payments to settle"); y += 12f
+            // Linked accounts read as plural: "Rahul & Neha owe Priya".
             val pluralIds = balances.filter { it.memberIds.size > 1 }.map { it.memberId }.toSet()
             for (debt in debts) {
-                c.drawRoundRect(RectF(M, y - 12f, PW - M, y + 6f), 6f, 6f, fill(RED_BG))
-                val verb = if (debt.fromId in pluralIds) "  owe  " else "  owes  "
-                var x = M + 10f
-                x = drawRun(c, debt.fromName, x, y, txt(RED, 9f, weight = 700))
-                x = drawRun(c, verb, x, y, txt(INK_MID, 9f))
-                drawRun(c, debt.toName, x, y, txt(INK, 9f, weight = 700))
-                c.drawText(money(debt.amount, currencySymbol), PW - M - 10f, y, txt(RED, 9f, Face.MONO, 700, right = true))
-                y += 21f
+                c.drawRoundRect(RectF(M, y, PW - M, y + 26f), 6f, 6f, fill(OWE_BG))
+                val by = y + 17f
+                var rx = drawRun(c, debt.fromName, M + 10f, by, txt(INK, 10f, 700))
+                rx = drawRun(c, if (debt.fromId in pluralIds) " owe " else " owes ", rx, by, txt(INK2, 10f))
+                drawRun(c, debt.toName, rx, by, txt(INK, 10f, 700))
+                c.drawText(money(debt.amount, currencySymbol), PW - M - 10f, by, txt(OWE, 10f, 700, right = true))
+                y += 31f
             }
             for (s in settlements) {
-                c.drawRoundRect(RectF(M, y - 12f, PW - M, y + 6f), 6f, 6f, fill(GREEN_BG))
-                var x = M + 10f
-                x = drawRun(c, s.fromName, x, y, txt(INK, 9f, weight = 700))
-                x = drawRun(c, "  paid  ", x, y, txt(INK_MID, 9f))
-                x = drawRun(c, s.toName, x, y, txt(INK, 9f, weight = 700))
-                drawRun(c, "  ·  Settled ${dateFmt.format(Date(s.date))}", x, y, txt(GREEN, 8f, weight = 600))
-                c.drawText(money(s.amount, currencySymbol), PW - M - 10f, y, txt(GREEN, 9f, Face.MONO, 600, right = true))
-                y += 21f
+                c.drawRoundRect(RectF(M, y, PW - M, y + 26f), 6f, 6f, fill(OWED_BG))
+                val by = y + 17f
+                var rx = drawRun(c, s.fromName, M + 10f, by, txt(INK, 10f, 700))
+                rx = drawRun(c, " paid ", rx, by, txt(INK2, 10f))
+                rx = drawRun(c, s.toName, rx, by, txt(INK, 10f, 700))
+                drawRun(c, " (Settled ${dayFmt.format(Date(s.date))})", rx, by, txt(OWED, 10f))
+                c.drawText(money(s.amount, currencySymbol), PW - M - 10f, by, txt(OWED, 10f, 700, right = true))
+                y += 31f
             }
-            y += 8f
+            y += 14f
         }
-
         return y
     }
-
 
     private fun categoryTotals(expenses: List<Expense>) = expenses.groupBy { it.category }
         .mapValues { (_, list) -> list.sumOf { it.amount } }
@@ -261,57 +268,92 @@ class PdfExporter(private val context: Context) {
     /** Height of the category section (0 when there are no expenses). */
     private fun categorySectionHeight(expenses: List<Expense>): Float {
         val n = categoryTotals(expenses).size
-        return if (n == 0) 0f else 18f + maxOf(n * 16f, 170f)
+        return if (n == 0) 0f else 30f + maxOf(n * 24f, 140f)
     }
 
-    /** Spending by category: table on the left, donut with the exact total on the right. */
+    /** Spending by category: legend on the left (swatch, name, amount, %), donut with the exact total on the right. */
     private fun drawCategorySection(c: Canvas, top: Float, expenses: List<Expense>, currencySymbol: String) {
         val catTotals = categoryTotals(expenses)
         if (catTotals.isEmpty()) return
         var y = top
-        sectionTitle(c, y, "Spending by category"); y += 18f
+        sectionTitle(c, y, "Spending by category"); y += 27f
         val grandTotal = expenses.sumOf { it.amount }
-        val pieR = 74f
-        val pieCx = PW - M - pieR - 6f
-        val pieCy = y + pieR - 6f
+
+        // Donut: 64 pt outer radius, 22 pt ring, white gaps between slices.
+        val outer = 64f
+        val ring = 22f
+        val r = outer - ring / 2f
+        val cx = PW - M - outer
+        val cy = top + 18f + outer
+        val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = ring }
         var start = -90f
+        val gap = if (catTotals.size > 1) 1.6f else 0f
         for ((cat, amt) in catTotals) {
             val sweep = if (grandTotal > 0) (amt / grandTotal * 360.0).toFloat() else 0f
-            c.drawArc(RectF(pieCx - pieR, pieCy - pieR, pieCx + pieR, pieCy + pieR), start, sweep, true, fill(categoryColorInt(cat)))
+            arcPaint.color = categoryColorInt(cat)
+            c.drawArc(RectF(cx - r, cy - r, cx + r, cy + r), start, (sweep - gap).coerceAtLeast(0.4f), false, arcPaint)
             start += sweep
         }
-        c.drawCircle(pieCx, pieCy, pieR * 0.62f, fill(WHITE))
-        c.drawText(fit(money(grandTotal, currencySymbol), txt(INK, 9f, Face.MONO, 700), pieR * 1.15f),
-            pieCx, pieCy + 2f, txt(INK, 9f, Face.MONO, 700, center = true))
-        c.drawText("Total spent", pieCx, pieCy + 14f, txt(INK_LIGHT, 7f, center = true))
+        c.drawText(fit(money(grandTotal, currencySymbol), txt(INK, 11f, 700), (outer - ring) * 2f - 6f), cx, cy + 2f, txt(INK, 11f, 700, center = true))
+        c.drawText("Total", cx, cy + 14f, txt(INK2, 8f, center = true))
 
-        val nameX = M + 18f
-        val amtX = M + 270f
-        val pctX = M + 320f
-        for ((i, entry) in catTotals.withIndex()) {
-            val (cat, amt) = entry
-            if (i % 2 == 1) c.drawRect(M, y - 10f, pctX + 4f, y + 5f, fill(ROW_ALT))
-            c.drawRoundRect(RectF(M + 4f, y - 8f, M + 12f, y), 2f, 2f, fill(categoryColorInt(cat)))
-            c.drawText(cat.displayName(), nameX, y, txt(INK, 8.5f))
-            c.drawText(money(amt, currencySymbol), amtX, y, txt(INK_MID, 8f, Face.MONO, right = true))
-            val pct = if (grandTotal > 0.0) Math.round(amt / grandTotal * 100).toDouble() else 0.0
-            c.drawText(formatPercent(pct), pctX, y, txt(INK_LIGHT, 8f, Face.MONO, right = true))
-            y += 16f
+        val amtX = M + 311f
+        val pctX = M + 348f
+        for ((cat, amt) in catTotals) {
+            c.drawRoundRect(RectF(M, y - 8.5f, M + 9f, y + 0.5f), 2.5f, 2.5f, fill(categoryColorInt(cat)))
+            c.drawText(cat.displayName(), M + 17f, y, txt(INK, 10f))
+            c.drawText(money(amt, currencySymbol), amtX, y, txt(INK, 10f, right = true))
+            c.drawText(formatShare(amt, grandTotal), pctX, y, txt(INK2, 10f, right = true))
+            y += 24f
         }
     }
 
-    /** Emerald band at the top of continuation pages. */
-    private fun drawBand(c: Canvas, title: String, right: String) {
-        c.drawRect(0f, 0f, PW, 48f, fill(EMERALD))
-        c.drawText(title, M, 30f, txt(WHITE, 13f, Face.TITLE, 700))
-        c.drawText(right, PW - M, 30f, txt(EMERALD_SOFT, 8f, right = true))
+    // ── Pages 2+: expenses ────────────────────────────────────────────────────────────────────
+
+    private val colDate get() = M
+    private val colExp get() = M + 56f
+    private val colSplit get() = M + 291f
+    private val colAmt get() = PW - M
+
+    /** Split column text: "Equal · 5 people · ₹900.00 each", "Itemised · 7 lines", percentages or amounts. */
+    private fun splitSummary(
+        expense: Expense,
+        splits: List<ExpenseSplit>,
+        items: List<ExpenseItem>,
+        memberMap: Map<String, Member>,
+        currencySymbol: String
+    ): String {
+        if (items.isNotEmpty() || expense.isItemised) return "Itemised · ${items.size} ${if (items.size == 1) "line" else "lines"}"
+        val n = splits.size
+        val people = "$n ${if (n == 1) "person" else "people"}"
+        fun name(id: String) = memberMap[id]?.name ?: "?"
+        return when (expense.splitType) {
+            SplitType.EQUAL -> if (n > 0) "Equal · $people · ${money(expense.amount / n, currencySymbol)} each" else "Equal"
+            SplitType.PERCENTAGE -> "Percent · " + splits.sortedBy { name(it.memberId) }.joinToString(" · ") {
+                "${name(it.memberId)} ${formatPercent(if (expense.amount > 0.01) it.amount / expense.amount * 100 else 0.0)}"
+            }
+            SplitType.AMOUNT -> "Custom · " + splits.sortedBy { name(it.memberId) }.joinToString(" · ") {
+                "${name(it.memberId)} ${money(it.amount, currencySymbol)}"
+            }
+        }
     }
 
-    // ── Ledger pages ─────────────────────────────────────────────────────────
+    /** One expense: its main rows, plus the bill-items table when itemised. Measured before drawing. */
+    private inner class ExpenseBlock(
+        val expense: Expense,
+        val payer: String,
+        val splitLines: List<String>,
+        val items: List<Triple<String, List<String>, String>>,   // name (+∝), wrapped "assigned to", amount
+    ) {
+        val mainH = 22f + maxOf(15f, (splitLines.size - 1) * 13f + 15f) + 12f
+        val itemsH = if (items.isEmpty()) 0f else 10f + 24f + items.sumOf { (it.second.size * 13f + 8f).toDouble() }.toFloat() + 30f + 8f
+        val height = mainH + itemsH + 6f
+    }
 
-    private fun drawLedgerPages(
+    private fun drawExpensePages(
         doc: PdfDocument,
         firstPage: Int,
+        group: Group,
         expenses: List<Expense>,
         splitsMap: Map<String, List<ExpenseSplit>>,
         memberMap: Map<String, Member>,
@@ -321,139 +363,131 @@ class PdfExporter(private val context: Context) {
     ) {
         if (expenses.isEmpty()) return
         val sorted = expenses.sortedByDescending { it.date }
+        val splitPaint = txt(INK2, 9.5f)
+        val assignPaint = txt(INK, 9f)
+        val subTableX = colExp
+        val assignX = subTableX + 159f
+        val assignW = colAmt - 10f - 70f - assignX
 
-        val ROW_H    = 16f   // main expense row
-        val SPLIT_H  = 12f   // each per-member split line
-        val ITEM_LBL = 11f   // "BILL ITEMS" mini-header
-        val ITEM_H   = 21f   // two lines per item: name + amount, then the assignment line
-        val GAP_H    = 7f    // space between expenses
-        val HDR_Y    = 74f   // column header baseline
-        val START_Y  = 92f   // first data row
-        val BOTTOM   = PH - 60f
-
-        val colDate = M + 6f
-        val colDesc = M + 72f
-        val colPaid = M + 250f
-        val colCat  = M + 360f
-        val colAmt  = PW - M - 6f
+        val blocks = sorted.map { e ->
+            val items = itemsMap[e.id].orEmpty()
+            val itemRows = items.map { item ->
+                val who = itemShareLabel(item.splitMode, sharesByItem[item.id].orEmpty(), memberMap.size) { id -> memberMap[id]?.name }
+                val proportional = item.isAdjustment && item.splitMode == ItemSplitMode.PERCENTAGE.name
+                Triple(item.name + if (proportional) " ∝" else "", wrap(who, assignPaint, assignW), money(item.amount, currencySymbol))
+            }
+            ExpenseBlock(
+                expense = e,
+                payer = memberMap[e.paidById]?.name ?: "—",
+                splitLines = wrap(splitSummary(e, splitsMap[e.id].orEmpty(), items, memberMap, currencySymbol), splitPaint, colAmt - 80f - colSplit),
+                items = itemRows,
+            )
+        }
 
         var pageNum = firstPage
-        var curPage = doc.startPage(PdfDocument.PageInfo.Builder(PW.toInt(), PH.toInt(), pageNum).create())
-        var c = curPage.canvas
-        var y = START_Y
-        var rowIdx = 0
+        var page = doc.startPage(PdfDocument.PageInfo.Builder(PW.toInt(), PH.toInt(), pageNum).create())
+        var c = page.canvas
 
-        fun drawPageHeader() {
-            drawBand(c, "Expense ledger", "${sorted.size} expenses  ·  Page $pageNum")
-            c.drawText("Date",        colDate, HDR_Y, txt(INK_LIGHT, 7.5f, weight = 600))
-            c.drawText("Description", colDesc, HDR_Y, txt(INK_LIGHT, 7.5f, weight = 600))
-            c.drawText("Paid by",     colPaid, HDR_Y, txt(INK_LIGHT, 7.5f, weight = 600))
-            c.drawText("Category",    colCat,  HDR_Y, txt(INK_LIGHT, 7.5f, weight = 600))
-            c.drawText("Amount",      colAmt,  HDR_Y, txt(INK_LIGHT, 7.5f, weight = 600, right = true))
-            rule(c, HDR_Y + 6f, 0.8f)
+        fun columnHeader(y: Float): Float {
+            c.drawText("Date", colDate, y, txt(INK2, 9.5f, 600))
+            c.drawText("Expense", colExp, y, txt(INK2, 9.5f, 600))
+            c.drawText("Split", colSplit, y, txt(INK2, 9.5f, 600))
+            c.drawText("Amount", colAmt, y, txt(INK2, 9.5f, 600, right = true))
+            line(c, y + 9f, 1f, INK)
+            return y + 9f
         }
-        drawPageHeader()
 
-        for (expense in sorted) {
-            val expSplits = (splitsMap[expense.id] ?: emptyList()).sortedBy { memberMap[it.memberId]?.name ?: "" }
-            val expItems = itemsMap[expense.id] ?: emptyList()
-            val itemsBlockH = if (expItems.isNotEmpty()) ITEM_LBL + expItems.size * ITEM_H else 0f
-            val blockH = ROW_H + expSplits.size * SPLIT_H + itemsBlockH
+        // First expenses page: "Expenses" title with count · total.
+        pageHeader(c, group)
+        c.drawText("Expenses", M, 77f, txt(INK, 17f, 800))
+        c.drawText("${sorted.size} ${if (sorted.size == 1) "expense" else "expenses"} · ${money(sorted.sumOf { it.amount }, currencySymbol)}",
+            PW - M, 77f, txt(INK2, 9.5f, right = true))
+        var y = columnHeader(109f)
 
-            if (y + blockH + GAP_H > BOTTOM) {
+        for (b in blocks) {
+            if (y + b.height > BOTTOM) {
                 pageFooter(c, pageNum)
-                doc.finishPage(curPage)
+                doc.finishPage(page)
                 pageNum++
-                curPage = doc.startPage(PdfDocument.PageInfo.Builder(PW.toInt(), PH.toInt(), pageNum).create())
-                c = curPage.canvas
-                y = START_Y
-                rowIdx = 0
-                drawPageHeader()
+                page = doc.startPage(PdfDocument.PageInfo.Builder(PW.toInt(), PH.toInt(), pageNum).create())
+                c = page.canvas
+                pageHeader(c, group)
+                y = columnHeader(72f)
             }
+            val e = b.expense
+            val base = y + 22f
+            c.drawText(dayFmt.format(Date(e.date)), colDate, base, txt(INK2, 9.5f))
+            val namePaint = txt(INK, 9.5f, 600)
+            c.drawText(fit(e.description, namePaint, colSplit - colExp - 12f), colExp, base, namePaint)
+            val subPaint = txt(INK2, 9.5f)
+            c.drawText(fit("Paid by ${b.payer} · ${e.category.displayName()}", subPaint, colSplit - colExp - 12f), colExp, base + 15f, subPaint)
+            b.splitLines.forEachIndexed { i, l -> c.drawText(l, colSplit, base + i * 13f, splitPaint) }
+            c.drawText(money(e.amount, currencySymbol), colAmt, base, txt(INK, 9.5f, 700, right = true))
+            y += b.mainH
 
-            if (rowIdx % 2 == 1) c.drawRect(M, y - 12f, PW - M, y - 12f + blockH + 6f, fill(ROW_ALT))
-
-            val descPaint = txt(INK, 9f, weight = 600)
-            c.drawText(dateFmt.format(Date(expense.date)), colDate, y, txt(INK_MID, 7.5f, Face.MONO))
-            c.drawText(fit(expense.description, descPaint, colPaid - colDesc - 10f), colDesc, y, descPaint)
-            val payerPaint = txt(INK_MID, 8f)
-            c.drawText(fit(memberMap[expense.paidById]?.name ?: "—", payerPaint, colCat - colPaid - 10f), colPaid, y, payerPaint)
-            drawCategoryChip(c, colCat, y, expense.category)
-            c.drawText(money(expense.amount, currencySymbol), colAmt, y, txt(INK, 9f, Face.MONO, 700, right = true))
-            y += ROW_H
-
-            // Per-member split lines
-            for (split in expSplits) {
-                val pct = if (expense.amount > 0.01) split.amount / expense.amount * 100.0 else 0.0
-                val linePaint = txt(INK_MID, 7.5f)
-                c.drawText(fit("· ${memberMap[split.memberId]?.name ?: "—"}", linePaint, 200f), colDesc + 10f, y, linePaint)
-                c.drawText(formatPercent(Math.round(pct * 10) / 10.0), colCat, y, txt(INK_LIGHT, 7f, Face.MONO))
-                c.drawText(money(split.amount, currencySymbol), colAmt, y, txt(INK_MID, 7.5f, Face.MONO, right = true))
-                y += SPLIT_H
-            }
-
-            // Bill items: line 1 = name (+ tax/fee tag) and amount; line 2 = qty / price and who shares it.
-            if (expItems.isNotEmpty()) {
-                c.drawText("BILL ITEMS", colDesc + 10f, y, txt(INK_LIGHT, 6.5f, weight = 700))
-                y += ITEM_LBL
-                for (item in expItems) {
-                    val shares = sharesByItem[item.id].orEmpty()
-                    val namePaint = txt(INK, 8f)
-                    var x = colDesc + 10f
-                    x = drawRun(c, fit("▸ ${item.name}", namePaint, 300f), x, y, namePaint)
-                    if (item.isAdjustment) {
-                        val tag = "Tax / fee"
-                        val tp = txt(AMBER, 6.5f, weight = 700)
-                        val tw = tp.measureText(tag)
-                        c.drawRoundRect(RectF(x + 6f, y - 7.5f, x + 14f + tw, y + 2.5f), 3f, 3f, fill(AMBER_BG))
-                        c.drawText(tag, x + 10f, y, tp)
-                    }
-                    c.drawText(money(item.amount, currencySymbol), colAmt, y,
-                        txt(if (item.amount < 0) RED else INK_MID, 8f, Face.MONO, right = true))
-                    y += 10f
-
-                    val who = itemShareLabel(
-                        item.splitMode, shares, memberMap.size,
-                        everyone = "All members (equal)", separator = "  ·  "
-                    ) { id -> memberMap[id]?.name }
-                    val detail = when {
-                        item.isAdjustment && item.splitMode == ItemSplitMode.PERCENTAGE.name ->
-                            "In proportion to each person's items  ·  $who"
-                        item.splitMode == ItemSplitMode.QUANTITY.name -> {
-                            val qty = shares.sumOf { it.weight }
-                            if (qty > 0) "${qty.toWeightInput()} × ${money(item.amount / qty, currencySymbol)}  ·  $who" else who
-                        }
-                        else -> who
-                    }
-                    val dp = txt(INK_LIGHT, 7f)
-                    c.drawText(fit(detail, dp, colAmt - colDesc - 90f), colDesc + 22f, y, dp)
-                    y += 11f   // 10 + 11 = ITEM_H
+            if (b.items.isNotEmpty()) {
+                val top = y
+                c.drawRoundRect(RectF(subTableX, top, colAmt, top + b.itemsH - 8f), 8f, 8f, fill(TILE))
+                var iy = top + 17f
+                c.drawText("Bill items", subTableX + 10f, iy, txt(INK2, 8f, 600))
+                c.drawText("Assigned to", assignX, iy, txt(INK2, 8f, 600))
+                c.drawText("Amount", colAmt - 10f, iy, txt(INK2, 8f, 600, right = true))
+                iy += 6f
+                c.drawLine(subTableX + 10f, iy, colAmt - 10f, iy, stroke(LINE, 0.75f))
+                iy += 15f
+                for ((name, who, amount) in b.items) {
+                    c.drawText(fit(name, txt(INK, 9f), assignX - subTableX - 20f), subTableX + 10f, iy, txt(INK, 9f))
+                    who.forEachIndexed { i, l -> c.drawText(l, assignX, iy + i * 13f, txt(INK2, 9f)) }
+                    c.drawText(amount, colAmt - 10f, iy, txt(INK, 9f, right = true))
+                    iy += who.size * 13f + 8f
                 }
+                c.drawLine(subTableX + 10f, iy - 6f, colAmt - 10f, iy - 6f, stroke(LINE, 0.75f))
+                iy += 9f
+                c.drawText("Total from items", subTableX + 10f, iy, txt(INK, 9f, 700))
+                c.drawText(money(b.expense.amount, currencySymbol), colAmt - 10f, iy, txt(INK, 9f, 700, right = true))
+                y += b.itemsH
             }
-            y += GAP_H
-            rowIdx++
+            y += 6f
+            line(c, y, 0.75f, LINE)
         }
 
-        // Grand total
-        y += 4f; rule(c, y, 0.8f); y += 16f
-        c.drawText("Grand total", colDesc, y, txt(INK, 10f, Face.TITLE, 700))
-        c.drawText(money(sorted.sumOf { it.amount }, currencySymbol), colAmt, y, txt(INK, 11f, Face.MONO, 700, right = true))
+        // Total
+        if (y + 40f > BOTTOM) {
+            pageFooter(c, pageNum)
+            doc.finishPage(page)
+            pageNum++
+            page = doc.startPage(PdfDocument.PageInfo.Builder(PW.toInt(), PH.toInt(), pageNum).create())
+            c = page.canvas
+            pageHeader(c, group)
+            y = 72f
+        }
+        y += 10f; line(c, y, 1f, INK); y += 20f
+        c.drawText("Total", colExp, y, txt(INK, 11f, 800))
+        c.drawText(money(sorted.sumOf { it.amount }, currencySymbol), colAmt, y, txt(INK, 11f, 800, right = true))
 
         pageFooter(c, pageNum)
-        doc.finishPage(curPage)
+        doc.finishPage(page)
     }
 
-    // ── Drawing helpers ──────────────────────────────────────────────────────
+    // ── Page furniture ───────────────────────────────────────────────────────────────────────
 
-    /** Category name on its light-theme tile colours, like the app's category tiles. */
-    private fun drawCategoryChip(c: Canvas, x: Float, y: Float, category: Category) {
-        val (tile, ink) = categoryTileColors(category.color(), dark = false)
-        val label = category.displayName()
-        val p = txt(ink.toArgb(), 7f, weight = 600)
-        val tw = p.measureText(label)
-        c.drawRoundRect(RectF(x, y - 8.5f, x + tw + 10f, y + 3f), 4f, 4f, fill(tile.toArgb()))
-        c.drawText(label, x + 5f, y, p)
+    /** Continuation pages: "🏖️ Goa Trip · Expense Report" with the timestamp, over a hairline. */
+    private fun pageHeader(c: Canvas, group: Group) {
+        var x = drawRun(c, "${group.emoji} ", M, 25f, txt(INK, 11f, 700))
+        x = drawRun(c, fit(group.name, txt(INK, 11f, 700), CW - 220f), x, 25f, txt(INK, 11f, 700))
+        drawRun(c, " · Expense Report", x, 25f, txt(INK2, 11f))
+        c.drawText(stamp, PW - M, 25f, txt(INK2, 9f, right = true))
+        c.drawLine(0f, 41f, PW, 41f, stroke(LINE, 0.75f))
     }
+
+    private fun pageFooter(c: Canvas, page: Int) {
+        c.drawLine(0f, PH - 33f, PW, PH - 33f, stroke(LINE, 0.75f))
+        c.drawText("FairShare · Expense Report · Page $page", PW / 2f, PH - 16f, txt(INK2, 8f, center = true))
+    }
+
+    private fun sectionTitle(c: Canvas, y: Float, title: String) = c.drawText(title, M, y, txt(INK, 11f, 700))
+
+    // ── Drawing helpers ──────────────────────────────────────────────────────────────────────
 
     /** Draws [text] at x and returns the x just after it. */
     private fun drawRun(c: Canvas, text: String, x: Float, y: Float, paint: Paint): Float {
@@ -469,41 +503,39 @@ class PdfExporter(private val context: Context) {
         return text.substring(0, end).trimEnd() + "…"
     }
 
-    private fun rule(c: Canvas, y: Float, width: Float) =
-        c.drawLine(M, y, PW - M, y, Paint().apply { color = RULE; strokeWidth = width })
-
-    private fun sectionTitle(c: Canvas, y: Float, title: String) {
-        c.drawText(title.uppercase(), M, y, txt(EMERALD, 8f, weight = 700))
+    /** [text] word-wrapped to lines no wider than [maxWidth]. */
+    private fun wrap(text: String, paint: Paint, maxWidth: Float): List<String> {
+        val words = text.split(" ")
+        val lines = mutableListOf<String>()
+        var current = ""
+        for (w in words) {
+            val candidate = if (current.isEmpty()) w else "$current $w"
+            if (paint.measureText(candidate) <= maxWidth || current.isEmpty()) current = candidate
+            else { lines += current; current = w }
+        }
+        if (current.isNotEmpty()) lines += current
+        return lines.map { fit(it, paint, maxWidth) }.ifEmpty { listOf("") }
     }
 
-    private fun pageFooter(c: Canvas, page: Int) {
-        rule(c, PH - 26f, 0.5f)
-        c.drawText("FairShare  ·  Expense report  ·  Page $page", PW / 2f, PH - 13f, txt(INK_LIGHT, 7.5f, center = true))
-    }
+    private fun line(c: Canvas, y: Float, width: Float, color: Int) = c.drawLine(M, y, PW - M, y, stroke(color, width))
 
-    // ── Paints ───────────────────────────────────────────────────────────────
+    private fun stroke(color: Int, width: Float) = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; strokeWidth = width }
 
     private fun txt(
         color: Int = INK,
         size: Float = 9f,
-        face: Face = Face.TEXT,
         weight: Int = 400,
         right: Boolean = false,
         center: Boolean = false
     ) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         this.color = color
         this.textSize = size
-        typeface = when (face) {
-            Face.TITLE -> jakarta
-            Face.TEXT -> instrument
-            Face.MONO -> mono
-        }
-        // Variable fonts: pick the weight on the axis (clamped by each font's own range).
-        fontVariationSettings = "'wght' $weight"
+        typeface = archivoFor(weight)
+        fontFeatureSettings = "tnum"
         textAlign = when {
-            right  -> Paint.Align.RIGHT
+            right -> Paint.Align.RIGHT
             center -> Paint.Align.CENTER
-            else   -> Paint.Align.LEFT
+            else -> Paint.Align.LEFT
         }
     }
 

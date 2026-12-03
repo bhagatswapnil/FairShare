@@ -152,3 +152,63 @@ fun formatPercent(value: Double): String {
     val v = if (value.isFinite()) value else 0.0
     return BigDecimal.valueOf(v).setScale(2, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString() + "%"
 }
+
+/**
+ * A share of a total as a whole percentage: "74%", "18%", "<1%" for a non-zero share under 0.5%.
+ * The one rounding rule for "share of total" figures — chart centre and legend, Who paid what, and
+ * the PDF category table all use it, so the app and the report always agree.
+ */
+fun formatShare(part: Double, total: Double): String {
+    if (!part.isFinite() || !total.isFinite() || total == 0.0) return "0%"
+    val pct = part / total * 100
+    val whole = BigDecimal.valueOf(pct).setScale(0, RoundingMode.HALF_UP).toInt()
+    return if (whole == 0 && part != 0.0) "<1%" else "$whole%"
+}
+
+/**
+ * Compact amount for tight spots (Home group rows and the Home summary strip only):
+ * "₹83.7K", "₹1.54L", "₹2.5Cr" for rupees; "$83.7K", "$1.54M", "$2.1B" otherwise. Three
+ * significant figures, uppercase units, "." always, minus before the symbol. Under 1,000 it shows
+ * whole units ("₹950"), or cents for amounts under 1 ("₹0.40"). The amount is rounded to three
+ * significant figures *before* the unit is chosen, so 99,999 becomes "₹1L", not "₹100K".
+ */
+fun formatMoneyCompact(amount: Double, symbol: String, signed: Boolean = false): String {
+    val cents = if (amount.isFinite()) amount.toCents() else 0L
+    val a = abs(cents) / 100.0
+    val sign = when {
+        cents < 0 -> MINUS_SIGN
+        signed && cents > 0 -> "+"
+        else -> ""
+    }
+    if (a < 1_000) {
+        val body = if (a < 1 && cents != 0L) BigDecimal.valueOf(a).setScale(2, RoundingMode.HALF_UP).toPlainString()
+        else BigDecimal.valueOf(a).setScale(0, RoundingMode.HALF_UP).toPlainString()
+        return "$sign$symbol$body"
+    }
+    val rounded = BigDecimal.valueOf(a).round(java.math.MathContext(3, RoundingMode.HALF_UP)).toDouble()
+    val units = if (symbol in INDIAN_GROUPING_SYMBOLS) {
+        listOf(1e7 to "Cr", 1e5 to "L", 1e3 to "K")
+    } else {
+        listOf(1e9 to "B", 1e6 to "M", 1e3 to "K")
+    }
+    val (size, suffix) = units.first { rounded >= it.first }
+    val v = rounded / size
+    val body = BigDecimal.valueOf(v).round(java.math.MathContext(3, RoundingMode.HALF_UP))
+        .stripTrailingZeros().toPlainString()
+    return "$sign$symbol$body$suffix"
+}
+
+/**
+ * Whole units for chart labels: "+₹19,007", "−₹15,483" (half-up from the exact cents, same grouping
+ * and sign rules as [formatMoney]).
+ */
+fun formatMoneyWhole(amount: Double, symbol: String, signed: Boolean = false): String {
+    val cents = if (amount.isFinite()) amount.toCents() else 0L
+    val whole = BigDecimal.valueOf(abs(cents), 2).setScale(0, RoundingMode.HALF_UP).toLong()
+    val sign = when {
+        whole != 0L && cents < 0 -> MINUS_SIGN
+        whole != 0L && signed && cents > 0 -> "+"
+        else -> ""
+    }
+    return sign + symbol + groupDigits(whole.toString(), indian = symbol in INDIAN_GROUPING_SYMBOLS)
+}

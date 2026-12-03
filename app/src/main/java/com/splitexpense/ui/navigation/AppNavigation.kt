@@ -11,6 +11,7 @@ import com.splitexpense.ui.screens.expense.AddExpenseScreen
 import com.splitexpense.ui.screens.group.GroupScreen
 import com.splitexpense.ui.screens.home.HomeScreen
 import com.splitexpense.ui.screens.scan.ScanBillScreen
+import com.splitexpense.ui.screens.settings.SettingsScreen
 import com.splitexpense.ui.screens.splash.SplashScreen
 
 object Routes {
@@ -20,6 +21,7 @@ object Routes {
     const val ADD_EXPENSE  = "add_expense/{groupId}"
     const val EDIT_EXPENSE = "edit_expense/{groupId}/{expenseId}"
     const val SCAN_BILL    = "scan_bill/{groupId}"
+    const val SETTINGS     = "settings"
 
     fun group(groupId: String)                          = "group/$groupId"
     fun addExpense(groupId: String)                     = "add_expense/$groupId"
@@ -57,8 +59,13 @@ fun AppNavigation() {
 
         composable(Routes.HOME) {
             HomeScreen(
-                onGroupClick = { groupId -> navController.navigate(Routes.group(groupId)) }
+                onGroupClick = { groupId -> navController.navigate(Routes.group(groupId)) },
+                onOpenSettings = { navController.navigate(Routes.SETTINGS) }
             )
+        }
+
+        composable(Routes.SETTINGS) {
+            SettingsScreen(onBack = { navController.popBackStack() })
         }
 
         composable(

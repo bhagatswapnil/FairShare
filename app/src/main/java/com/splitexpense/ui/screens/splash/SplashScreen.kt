@@ -1,179 +1,100 @@
 package com.splitexpense.ui.screens.splash
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.ui.res.colorResource
-import androidx.compose.ui.res.painterResource
-import com.splitexpense.R
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import com.splitexpense.SplitExpenseApplication
+import com.splitexpense.ui.theme.Archivo
+import com.splitexpense.ui.theme.palette
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 
-private val SplashBg     = Color(0xFF0D0D0D)
-private val SplashBorder = Color(0xFF2E2E2E)
-private val SplashText   = Color(0xFFF2F2F2)
-private val SplashText3  = Color(0xFF5A5A5A)
+/** Minimum time the splash stays up, so it reads as a deliberate frame rather than a flicker. */
+private const val MIN_SPLASH_MS = 600L
 
+/**
+ * A1 — paper background, brand stack in the bottom-left: 96 dp accent tile with "F", the
+ * "Fair**Share**" wordmark, the tagline and three feature pills. Leaves as soon as the database is
+ * open (first read of the groups table) and at least [MIN_SPLASH_MS] has passed.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SplashScreen(onComplete: () -> Unit) {
-
-    val logoScale  = remember { Animatable(0.25f) }
-    val logoAlpha  = remember { Animatable(0f) }
-    val textAlpha  = remember { Animatable(0f) }
-    val textOffset = remember { Animatable(32f) }
-    val tagAlpha   = remember { Animatable(0f) }
-    val dotsAlpha  = remember { Animatable(0f) }
+    val context = LocalContext.current
+    val alpha = remember { Animatable(0f) }
+    val lift = remember { Animatable(16f) }
 
     LaunchedEffect(Unit) {
-        launch { logoAlpha.animateTo(1f, tween(350)) }
-        launch {
-            logoScale.animateTo(
-                1f,
-                spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow)
-            )
+        val app = context.applicationContext as SplitExpenseApplication
+        val dbReady = async { runCatching { app.repository.getAllGroups().first() } }
+        val shown = async {
+            async { alpha.animateTo(1f, tween(300)) }
+            lift.animateTo(0f, tween(400))
+            delay(MIN_SPLASH_MS)
         }
-        delay(300)
-        launch { textAlpha.animateTo(1f, tween(450, easing = FastOutSlowInEasing)) }
-        launch { textOffset.animateTo(0f, tween(450, easing = FastOutSlowInEasing)) }
-        delay(200)
-        launch { tagAlpha.animateTo(1f, tween(400)) }
-        delay(200)
-        launch { dotsAlpha.animateTo(1f, tween(300)) }
-        delay(1400)
+        dbReady.await()
+        shown.await()
         onComplete()
     }
 
-    Box(
-        modifier = Modifier.fillMaxSize().background(SplashBg),
-        contentAlignment = Alignment.Center
+    val p = MaterialTheme.palette
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(p.bg)
+            .systemBarsPadding()
+            .padding(start = 24.dp, end = 24.dp, bottom = 64.dp)
+            .graphicsLayer { this.alpha = alpha.value; translationY = lift.value * density }
+            .semantics(mergeDescendants = true) { contentDescription = "FairShare. Split bills. Not friendships." },
+        verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.Bottom)
     ) {
-        // Subtle grid
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val step = 32.dp.toPx()
-            val gridColor = SplashBorder.copy(alpha = 0.4f)
-            var x = 0f
-            while (x <= size.width) {
-                drawLine(gridColor, Offset(x, 0f), Offset(x, size.height), 0.5f)
-                x += step
-            }
-            var y = 0f
-            while (y <= size.height) {
-                drawLine(gridColor, Offset(0f, y), Offset(size.width, y), 0.5f)
-                y += step
-            }
-        }
-
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-            modifier = Modifier.padding(horizontal = 32.dp)
+        Box(
+            Modifier.size(96.dp).clip(RoundedCornerShape(28.dp)).background(p.accent),
+            contentAlignment = Alignment.Center
         ) {
-            // Logo tile — cream background matches launcher icon
-            Box(
-                modifier = Modifier
-                    .size(110.dp)
-                    .scale(logoScale.value)
-                    .alpha(logoAlpha.value)
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(colorResource(id = R.color.ic_launcher_background)),
-                contentAlignment = Alignment.Center
-            ) {
-                Image(
-                    painter = painterResource(id = R.mipmap.ic_launcher_foreground),
-                    contentDescription = "App Icon",
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-
-            Spacer(Modifier.height(36.dp))
-
-            Text(
-                text          = "FairShare",
-                fontSize      = 42.sp,
-                fontWeight    = FontWeight.Bold,
-                color         = SplashText,
-                letterSpacing = (-1).sp,
-                textAlign     = TextAlign.Center,
-                modifier      = Modifier
-                    .alpha(textAlpha.value)
-                    .padding(bottom = (textOffset.value * 0.5f).dp)
-            )
-
-            Spacer(Modifier.height(10.dp))
-
-            Text(
-                text       = "Split bills. Not friendships.",
-                fontSize   = 15.sp,
-                fontWeight = FontWeight.Medium,
-                color      = SplashText.copy(alpha = 0.75f),
-                textAlign  = TextAlign.Center,
-                modifier   = Modifier.alpha(tagAlpha.value)
-            )
+            Text("F", color = Color(0xFFF3F2F2), fontFamily = Archivo, fontWeight = FontWeight.ExtraBold, fontSize = 52.sp)
         }
-
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 56.dp)
-                .alpha(dotsAlpha.value),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            FeaturePills()
-        }
-    }
-}
-
-@Composable
-private fun FeaturePills() {
-    val pills = listOf("Fair splits", "Settle up", "PDF export")
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        pills.forEach { label ->
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color(0xFF1C1C1C))
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-            ) {
+        Text(
+            buildAnnotatedString {
+                append("Fair")
+                withStyle(SpanStyle(color = p.accent)) { append("Share") }
+            },
+            style = TextStyle(fontFamily = Archivo, fontWeight = FontWeight.ExtraBold, fontSize = 44.sp,
+                lineHeight = 44.sp, letterSpacing = (-0.03).em),
+            color = p.ink
+        )
+        Text("Split bills. Not friendships.", style = TextStyle(fontFamily = Archivo, fontSize = 17.sp, lineHeight = 24.sp), color = p.ink2)
+        FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Fair splits", "Settle up", "PDF export").forEach {
                 Text(
-                    text          = label,
-                    fontSize      = 10.sp,
-                    color         = SplashText3,
-                    fontWeight    = FontWeight.Normal,
-                    letterSpacing = 0.5.sp
+                    it,
+                    style = TextStyle(fontFamily = Archivo, fontWeight = FontWeight.Medium, fontSize = 13.sp, lineHeight = 18.sp),
+                    color = p.ink,
+                    modifier = Modifier.clip(RoundedCornerShape(50)).background(p.field).padding(horizontal = 12.dp, vertical = 6.dp)
                 )
             }
         }

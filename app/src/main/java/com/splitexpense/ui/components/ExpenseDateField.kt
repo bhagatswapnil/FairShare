@@ -43,31 +43,14 @@ fun expenseDateLabel(epochMillis: Long, today: LocalDate = LocalDate.now()): Str
 fun ExpenseDateField(date: Long, onDateChange: (Long) -> Unit, modifier: Modifier = Modifier) {
     var showPicker by rememberSaveable { mutableStateOf(false) }
 
-    Column(modifier) {
-        FieldLabel("Date")
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 56.dp)
-                .clip(ShapeDefault)
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .clickable(onClickLabel = "Change date", role = Role.Button) { showPicker = true }
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Icon(Icons.Outlined.CalendarMonth, contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
-            Text(
-                expenseDateLabel(date),
-                style = MonoAmount.copy(fontWeight = FontWeight.Medium),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-        }
-    }
+    FairSelectField(
+        label = "Date",
+        value = expenseDateLabel(date),
+        onClick = { showPicker = true },
+        onClickLabel = "Change date",
+        modifier = modifier.fillMaxWidth(),
+        leading = { Icon(Lucide.Calendar, contentDescription = null, tint = MaterialTheme.palette.ink, modifier = Modifier.size(20.dp)) }
+    )
 
     if (showPicker) {
         val todayUtc = remember { pickerMillisFor(System.currentTimeMillis()) }
@@ -78,19 +61,40 @@ fun ExpenseDateField(date: Long, onDateChange: (Long) -> Unit, modifier: Modifie
                 override fun isSelectableYear(year: Int) = year <= LocalDate.now().year
             }
         )
+        val p = MaterialTheme.palette
+        val colors = DatePickerDefaults.colors(
+            containerColor = p.card,
+            titleContentColor = p.ink2,
+            headlineContentColor = p.ink,
+            weekdayContentColor = p.ink2,
+            navigationContentColor = p.ink,
+            yearContentColor = p.ink,
+            currentYearContentColor = p.ink,
+            selectedYearContainerColor = p.action,
+            selectedYearContentColor = p.onAction,
+            dayContentColor = p.ink,
+            disabledDayContentColor = p.ink.copy(alpha = 0.35f),
+            selectedDayContainerColor = p.action,
+            selectedDayContentColor = p.onAction,
+            todayContentColor = p.ink,
+            todayDateBorderColor = p.chip,
+            dividerColor = p.line,
+        )
         DatePickerDialog(
+            colors = colors,
+            shape = ShapeDialog,
             onDismissRequest = { showPicker = false },
             confirmButton = {
-                TextButton(onClick = {
+                PillButton("OK", {
                     pickerState.selectedDateMillis?.let { onDateChange(withPickedDay(date, it)) }
                     showPicker = false
-                }) { Text("OK") }
+                }, size = PillSize.Dialog, modifier = Modifier.padding(end = 8.dp))
             },
             dismissButton = {
-                TextButton(onClick = { showPicker = false }) { Text("Cancel") }
+                PillButton("Cancel", { showPicker = false }, style = PillStyle.Text, size = PillSize.Dialog)
             }
         ) {
-            DatePicker(state = pickerState, showModeToggle = false)
+            DatePicker(state = pickerState, showModeToggle = false, colors = colors)
         }
     }
 }

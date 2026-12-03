@@ -5,7 +5,7 @@
 **Version:** 1.0 (versionCode 1)  
 **Platform:** Android (minSdk 26, targetSdk/compileSdk 35)  
 **Language:** Kotlin 2.0.21 (JVM target 17)  
-**UI:** Jetpack Compose + Material 3 (light + dark, follows the system)  
+**UI:** Jetpack Compose + Material 3, "Warm paper" design (light / dark / system, optional wallpaper colours); spec in `design_handoff_fairshare_redesign/README.md`  
 **Build system:** Gradle KTS + version catalog (`gradle/libs.versions.toml`) + KSP  
 
 ---
@@ -51,7 +51,7 @@ PdfExporter         ← Android PdfDocument → cache dir → FileProvider URI
   - `ScanBillViewModel.factory(groupId)` → `(repository, groupId, apiKeyManager, appSettingsManager, createSavedStateHandle())`
 - All database calls are suspend/Flow (Room runs them off the main thread). `withTransaction` is used for any multi-step writes.
 - Network calls (GeminiService) use OkHttp's `enqueue()` wrapped in `suspendCancellableCoroutine` so coroutine cancellation cancels the in-flight HTTP request.
-- `MainActivity` calls `setTheme(R.style.Theme_FairShare)` before `super.onCreate` (it launches with `Theme.FairShare.Splash`, a `#0D0D0D` window background), then `enableEdgeToEdge()` and `setContent { FairShareTheme { AppNavigation() } }`. `Theme.FairShare`'s window background is `@color/window_background` (#FAFAFA, night #0B0B0D). Screens use `Scaffold` + M3 `TopAppBar`, which handle the status bar inset.
+- `MainActivity` calls `setTheme(R.style.Theme_FairShare)` before `super.onCreate` (it launches with `Theme.FairShare.Splash`, whose window background is the paper colour), then `enableEdgeToEdge()` and `setContent { FairShareTheme(themeMode, dynamicColor) { AppNavigation() } }` — both read from `AppSettingsManager` (`themeMode`, `dynamicColor` StateFlows). A `DisposableEffect(dark)` re-applies `enableEdgeToEdge` so status-bar icons follow the app theme (which can differ from the system's). `Theme.FairShare`'s window background is `@color/window_background` (#F3F2F2, night #161514). Screens draw their own top bars (with `statusBarsPadding()`) inside a `Scaffold`.
 
 ---
 
@@ -115,23 +115,27 @@ PdfExporter         ← Android PdfDocument → cache dir → FileProvider URI
         │       │   ├── screens/
         │       │   │   ├── splash/SplashScreen.kt
         │       │   │   ├── home/HomeScreen.kt, HomeViewModel.kt
-        │       │   │   ├── group/GroupScreen.kt (shell: top bar, stats, tabs, speed-dial), GroupViewModel.kt,
+        │       │   │   ├── settings/SettingsScreen.kt, SettingsSheets.kt   # Settings (B1) + Your name / Currency / Theme sheets
+        │       │   │   ├── group/GroupScreen.kt (shell: top bar, header, bottom nav ⇄ pager, FAB menu, payment sheet host), GroupViewModel.kt,
         │       │   │   │         ExpensesTab.kt, MembersTab.kt, BalancesTab.kt, ChartsTab.kt, GroupDialogs.kt
         │       │   │   ├── expense/AddExpenseScreen.kt, AddExpenseViewModel.kt
         │       │   │   └── scan/ScanBillScreen.kt, ScanBillViewModel.kt
         │       │   ├── components/
-        │       │   │   ├── FsKit.kt               # design-system kit: FsCard, HeroCard, SectionLabel, MemberAvatar, CategoryTile, TonePill, MoneyText, pill buttons, FsSegmented, fsFieldColors, MessageBanner, EmptyState, Hairline
-        │       │   │   ├── Charts.kt              # ChartEntry (Double), InteractivePieChart, MemberBalanceChart
-        │       │   │   ├── ApiKeyDialog.kt         # ApiKeyForm (verify-before-save key entry) + ApiKeyDialog
-        │       │   │   ├── AdjustmentControls.kt  # ProportionalAdjustmentsToggle (switch + info dialog), ProportionalSplitNote
-        │       │   │   ├── BillItemsSection.kt    # shared bill-items list: collapsed summaries, one open editor (dense controls)
+        │       │   │   ├── FairKit.kt             # design-system kit (see Design System › Kit)
+        │       │   │   ├── FairKitPreviews.kt     # light + dark @Previews of every kit component (also used by the debug gallery)
+        │       │   │   ├── Lucide.kt              # Lucide icons (res/drawable/lc_*.xml) + Category.lucideIcon
+        │       │   │   ├── Charts.kt              # ChartEntry (Double), InteractivePieChart (donut), MemberBalanceChart (diverging bars)
+        │       │   │   ├── ApiKeyDialog.kt         # ApiKeyForm (verify-before-save key entry) + ApiKeySheet (ApiKeyDialog = alias)
+        │       │   │   ├── AdjustmentControls.kt  # ProportionalAdjustmentsToggle (checkbox tile), ProportionalSplitNote
+        │       │   │   ├── BillItemsSection.kt    # shared bill items: one card per item, open editor or one-line summary, DashedAddButton
+        │       │   │   ├── ExpenseFormFields.kt   # PaidBySelector, CategoryChips, FormLabel, IndexCircle, rememberMeId
         │       │   │   ├── TapTarget.kt           # TapTarget (≥ 48 dp tappable area around a small visual) + MinTouchTarget
         │       │   │   └── ExpenseDateField.kt    # "DATE" field + DatePickerDialog (future days blocked), expenseDateLabel
-        │       │   └── theme/Color.kt (Light/Dark schemes, FairShareColors + MaterialTheme.fs, avatar/category tonal pairs), Type.kt (fonts, MonoHero/MonoAmount/MonoCaption), Shape.kt (Radius, Space, Motion), Theme.kt
+        │       │   └── theme/Color.kt (FairPalette + MoneyColors, schemeFor, dynamic harmonise), Type.kt (Archivo, Num* styles), Shape.kt (Radius, Space, Motion), Theme.kt (ThemeMode)
         │       └── util/
         │           ├── CategoryExtensions.kt      # displayName/icon/color, formatCurrency, avatarPalette, nameToAvatarColor
         │           ├── Currencies.kt              # CurrencyOption, SUPPORTED_CURRENCIES, currencySymbolFor
-        │           ├── AppSettingsManager.kt      # app-wide currency (StateFlow)
+        │           ├── AppSettingsManager.kt      # app-wide currency, your name, theme mode, wallpaper colours (StateFlows)
         │           ├── ApiKeyManager.kt           # Gemini API key persistence
         │           ├── ExpenseDates.kt            # picker UTC-midnight ↔ local day (pickerMillisFor, withPickedDay), receiptDateMillis
         │           ├── BackupManager.kt           # ZIP/JSON backup + restore of all 7 tables
@@ -473,98 +477,62 @@ File: `ui/navigation/AppNavigation.kt`
 | `add_expense/{groupId}` | AddExpenseScreen | groupId: String |
 | `edit_expense/{groupId}/{expenseId}` | AddExpenseScreen | groupId, expenseId: String |
 | `scan_bill/{groupId}` | ScanBillScreen | groupId: String |
+| `settings` | SettingsScreen | — (Home's settings icon) |
 
 `Routes` has builder helpers: `group(id)`, `addExpense(id)`, `editExpense(groupId, expenseId)`, `scanBill(id)`.  
 `AddExpenseScreen` is reused for add and edit — the `expenseId` param controls mode.  
 Transitions: horizontal slide (300 ms) for push/pop. Splash has no enter transition and fades out (400 ms).
 
+Debug builds also have `debug.ComponentGalleryActivity` (src/debug, not in release): the kit samples in light/dark for on-device checks — `adb shell am start -n com.splitexpense/.debug.ComponentGalleryActivity --ez dark true --ei page 1`.
+
 ---
 
 ## Screens
 
-All screens use `Scaffold` + M3 `TopAppBar` and the shared kit in `ui/components/FsKit.kt`. Colours come only from `MaterialTheme.colorScheme` and `MaterialTheme.fs` (see Design System).
+Every screen follows `design_handoff_fairshare_redesign/README.md` (screen IDs A1–J2; PNGs in `screenshots/`). All use the kit in `FairKit.kt`; colours only from `MaterialTheme.palette` / `MaterialTheme.money`.
 
-### SplashScreen
-Unchanged by the M3 redesign and deliberately always dark. Hardcoded colours (bg `#0D0D0D`, icon tile `#F2E8DE`, orange→pink gradient `#FF8040`→`#FF3070`). App icon (`R.mipmap.ic_launcher_foreground` on an `ic_launcher_background` cream tile), "FairShare" title, tagline "Split bills. Not friendships.", feature pills ("Fair splits", "Settle up", "PDF export"). Staged animation (300 + 200 + 200 + 1400 ms delays ≈ 2.1 s) then `onComplete()` → Home.
+### SplashScreen (A1)
+Paper background; bottom-left stack: 96 dp accent tile with "F", "Fair**Share**" (44/800, "Share" in accent), "Split bills. Not friendships.", three `field` pills. Fades/lifts in, then leaves once the database answers (`getAllGroups().first()`) **and** ≥ 600 ms have passed. Composable splash (no SplashScreen API dependency).
 
-### HomeScreen
-- **Top app bar:** wallet icon on a `primaryContainer` tile, "FairShare" / "Track & settle shared costs", and an **overflow (⋮) menu**: **Your name** (→ `MyNameDialog`: live "Found in N of M groups", member-name chips; blank = clear), **Gemini API key** (→ `ApiKeyDialog`), **Currency** (→ `CurrencyPickerDialog`), **Back up data** (→ `viewModel.createBackup()`), **Restore backup** (system file picker `GetContent("*/*")` → "Restore backup?" confirmation).
-- **Pill search** (`SearchPill`, "Search groups or members…") — matches group name, description **or any member's name**; clear button.
-- **Balance hero** (`BalanceHeroCard`) — with the user's name matched somewhere: YOUR BALANCE "You're owed / You owe / You're all settled up" + `MonoHero` amount (`myNetTotal`) and **Owed to you** / **You owe** pills (`myOwedTotal` / `myOweTotal`); otherwise ACROSS ALL GROUPS "Total spent". Under a hairline: Groups · Total spent · Pending (compact amounts; safe to sum because currency is app-wide).
-- **Name prompt** — `NamePromptCard` (primaryContainer card, "Which member are you?") while no name is set and groups exist.
-- **Group list** — "YOUR GROUPS" (or "RESULTS") + count pill, then `GroupCard`s: the group's emoji badge (user data — kept), name, description, right-aligned **your balance** in the group (or total spent when you're not a member), a non-overlapping avatar row (4 + "+N") with a member-count pill, a status pill (No expenses / All settled / "<amount> pending"), and the **settled-% progress bar** with "₹X spent · N% settled". Compact amounts use the private, locale-independent `formatCompact` (k / L / Cr for ₹/₨, k / M otherwise).
-- **Extended FAB "New group"** (shrinks to an icon once scrolled) → "New group" dialog: name (required), description, badge emoji from `groupEmojis` (12, 4 per row of 52 dp radio tiles).
-- **Empty states:** no groups (with a "New group" button) and no search results (with "Clear search").
-- **Backup/restore feedback:** "Working…" dialog while `InProgress`; Toast on `BackupReady` / `RestoreComplete`; error dialog on `Error`.
-- `HomeScreen` constructs its own `ApiKeyManager(context)` (same prefs file as the app singleton). Also defines the public `CurrencySelector`.
+### HomeScreen (A2–A5)
+- **App bar (64 dp):** wordmark + search and settings icon buttons. Search opens a 56 dp pill search bar (back, query, clear) that filters by group name, description **or member name**; results read "1 of 4 groups", matches highlighted on `pendingContainer`, the avatar row is hidden unless a member name matched; footer "Matches group names, descriptions and members."; BackHandler closes it.
+- **Summary card:** with your name matched (`groupMyBalances` non-empty): "You're owed / You owe / You're all settled up" + 40/800 net (owed/owe colour), an extra "₹X owed to you · ₹Y you owe" line only when both are non-zero, then Groups · Total · Pending tiles (compact amounts, Pending amber). Otherwise (A4): "Pending across groups" (compact, amber) + Groups · Total.
+- **"Which member are you?"** ink card (A4) while no name is set: member-name chips set the name in one tap ("Type your name" opens the sheet when there are no members).
+- **"Active groups · n groups"**, then `GroupCard`s: full card (emoji tile, name, description, your amount + "you're owed / you owe", avatar stack + "N members · ₹X spent", 6 dp ink settled bar + "% settled" + amber pending chip) or the compact one-row card for no-expense / all-settled groups and for every group in no-name mode.
+- **Extended FAB "New group"** (collapses when scrolled) → **Create group sheet** (A5): 6×2 emoji tiles (`groupEmojis`, default 🏖️), Group name *, Description, Cancel / Create group.
+- Empty states for no groups and no search matches.
 
-### GroupScreen
-Split across files in `ui/screens/group/`: `GroupScreen.kt` (shell), `ExpensesTab.kt`, `MembersTab.kt`, `BalancesTab.kt`, `ChartsTab.kt`, `GroupDialogs.kt` (`owesPhrase`, `DestructiveDialog`, `AddMemberDialog`, `EditGroupDialog`, `RenameAccountDialog`).
-- **Top app bar:** back, emoji + name, a "N members" count pill + description, **add-member** icon, overflow (**Edit group**, **Export PDF**, **Delete group** in error colour). A spinner replaces the overflow while exporting.
-- **Stats strip** (`StatsStrip`, a card): Total spent · Expenses · Pending (sum of negative **account-merged** balances; "Settled" in the income colour when < 0.01). Two per row at `fontScale ≥ 1.3`.
-- **Tabs:** M3 `PrimaryTabRow` (4 dp-rounded 3 dp indicator) over a swipeable `HorizontalPager`; `PrimaryScrollableTabRow` at `fontScale ≥ 1.3` so labels never wrap. Expenses, Members, Balances, Charts.
-- **Plural wording:** `owesPhrase` makes a linked account (a settle-up party whose `memberIds.size > 1`, passed down as `pluralIds`) read as plural — "Rahul & Neha owe you", "The Bhagats owe Asha".
+### SettingsScreen (B1–B4)
+Replaces the old Home ⋮ menu. Cards: **You** › Your name ("Swapnil · found in 3 of 4 groups") → `YourNameSheet` (B2: field, live "✓ Found in n of m groups", member chips, Cancel / Save — "Clear" when blank); **Bill scanning** › Gemini API key ("Verified · saved on this phone") → `ApiKeySheet` (B3); **Preferences** › Currency → `CurrencySheet` (B4, radio rows, 12 currencies scrolling, Apply), Theme → `ThemeSheet` (System default / Light / Dark), Match wallpaper colours switch (Android 12+); **Data** › Backup data, Restore backup (file picker → "Restore backup?" I7). Backup/restore progress and results are snackbars ("Backing up…" with spinner, "Backup saved to Downloads · Open", "Backup restored"); errors a dialog. Uses its own `HomeViewModel` instance (no new VM) and `AppSettingsManager` directly for theme settings.
 
-**Tab 1 — Expenses**  
-`LazyColumn`: the **settle-up hero** (`SettleUpCard`): YOUR BALANCE "You owe / You're owed / You're settled up" + `MonoHero` amount, up to 3 of your payments (+N more), "Others still have ₹X to settle." when you're square; without "you" GROUP BALANCE "To settle in this group" + the suggested payments and a tip to set a name. Full-width **Settle up** (primary, when you're in a payment) or **View balances** (tonal) pill scrolls to Balances. Then **category filter chips** ("All" + each category that has expenses; shown with ≥ 2 categories; empty-filter state with "Show all"), then expenses grouped by day (`25 NOV 2026` mono header with the day's total). Each `ExpenseCard`: `CategoryTile`, description, "Paid by X · Category", a `/ person` hint for non-itemised expenses with > 1 split; amount (mono) with a chevron; a 48 dp ⋮ (Edit / Delete → confirmation). Tapping the header row expands (150 ms) to:
-- itemised → "BILL ITEMS · n" rows (name, a **Tax/fee** tag on adjustment lines, `itemShareLabel`, amount — red when negative) and, when an adjustment was split proportionally, a pending-tone banner;
-- standard → "SPLIT BETWEEN n" rows: avatar, name, % (recomputed from amounts), amount.
+### GroupScreen (C1–C6)
+- **Top bar (56 dp):** back, the small "🏖️ name" title (18/700) that fades in once the Expenses header scrolls away (always shown on other tabs, with a bottom `line`), add-member, ⋮ group menu (C5: Edit group, Export PDF, divider, Delete group in `owe`; the button gets a `field` circle while open). Export shows a "Preparing PDF… then the share sheet opens" snackbar with spinner.
+- **Bottom nav** (`GroupBottomNav`, 78 dp): Expenses / Members / Balances / Charts, kept in sync with the `HorizontalPager` (tap → `animateScrollToPage`, swipe updates the selection).
+- **FAB "Add expense"** (Expenses tab) → C3 menu over the scrim (covers the nav too): Scan bill / Add manually card pills and a 56 dp close circle; BackHandler closes it; no members → "Add a member first" (I1).
+- **Payment sheet host:** `paymentKey` ("" = blank, `paymentKeyFor(debt)` = pre-filled) lives here so both the Expenses balance card and the Balances tab can open `PaymentSheet`. After recording, a "Payment recorded · Undo" snackbar (Long) deletes that settlement on Undo.
+- **Edit group sheet** (C6): Emoji (≤ 2 user-perceived characters, `BreakIterator`) + Group name, Description.
+- `owesPhrase` / `owesAnnotated` (GroupDialogs.kt) make linked accounts plural ("Rahul & Neha **owe** you").
 
-**Speed-dial FAB** (Expenses tab only): 56 dp primary FAB whose + rotates to × (state "Menu open/closed"); **Scan bill** and **Add manually** actions (label pill + 48 dp tile = one tap target) slide in over a **60 % scrim** (tap to close). No members → "Add a member first" dialog.
+**Expenses tab (C1, C2, C4)** — `LazyColumn` whose first item is the header (28/800 "🏖️ name", "N members · description", tiles Total spent · Expenses · Pending — or green "Settled / Status"; two rows at fontScale ≥ 1.3). Then the **balance card** (owedBg / oweBg / tile; "Your balance · you're owed" + 32/800 amount; up to 3 of your debts as "**X** owes **you** ₹Y" with an ink Settle pill → payment sheet pre-filled; "+N more · see Balances"; no-name: "Group balance · ₹X to settle" + tip). Category filter chips (≥ 2 categories). Day header "Wed, 25 Nov 2026" with the day's total, then one card per day of two-line rows: neutral category icon tile, description, "Paid by X · Category · n items", amount + "you lent / you borrowed ₹X" (`myExpenseImpact`). Tap = expand in place (200 ms): split table (member · % · amount, "(you)") or bill items (name, `itemShareLabel`, amount), then outlined Edit and red Delete pills. Long-press = Edit/Delete menu; swipe left = delete confirmation (row springs back); TalkBack custom actions Edit / Delete. Empty group (C4): 72 dp receipt tile, "No expenses yet", "Tap + to add your first expense".
 
-**Tab 2 — Members**  
-- Top pills: **Add member** (tonal) and **Link members** (outlined; only with ≥ 2 solo members).
-- Solo member card: 44 dp tonal avatar, name + **You** badge, email, and a lock icon (in `membersWithExpenses`) or a remove button → "Remove member?".
-- `LinkedAccountCard`: link tile, account name, "Settles as one · N members", rename (`RenameAccountDialog`) and unlink ("Unlink account?") icon buttons, and nested member rows. The Members tab shows no balances — those live in the settle-up card and the Balances tab.
-- **Link members** is a `ModalBottomSheet` (`LinkMembersSheet`): account name (auto-fills "A & B" until edited), checkbox rows with avatars, "Link N members".
-- `AddMemberDialog` stays open after each add (lists the members) until **Done**.
+**Members tab (D1–D3)** — outlined Add member / Link members pills (Link only with ≥ 2 solo members; stacked at fontScale ≥ 1.3); one card of solo members (40 dp avatar, "Name (you)", optional email, signed balance `+₹` owed / `−₹` owe from per-member `balances`, lock or ✕ remove); one card per linked account (tile header: link icon, name, "Settles as one · N members", account balance, rename ✎, unlink; indented member rows); footnote "Members with expenses can't be removed". `AddMembersSheet` (D2: name + inline Add, optional email, green "Added just now" chips, Done; stays open, refocuses). `LinkMembersSheet` (D3: checkbox rows in a tile, "Account name · auto-filled", Cancel / Link). `RenameAccountDialog` (I8).
 
-**Tab 3 — Balances**  
-Sections, in order — what to do first, analysis after (so the settle-up button lands on the payments):
-- **SETTLE UP** (+ "N payments" pill) — **Record a payment** (outlined pill, ≥ 2 parties), then debt cards (from → to avatars, `owesPhrase`, mono amount coloured for you, **Settle** `FilledTonalButton`), yours first; "All settled up!" card when none.
-- The **payment sheet** (`PaymentSheet`, `ModalBottomSheet`): "Settle up" (pre-filled from a debt) or "Record a payment" (payer defaults to you); **Paid by → Paid to** pickers over the settle-up parties (`accountBalances`; a linked account is one party, recorded against its representative); a large mono amount field with a **Full ₹X** chip; live banners — "Partial payment — ₹X will still be owed.", over-payment, "Pick two different people."; date; **Record payment** → `recordPayment`.
-- **SETTLED** — "X paid Y" rows with amount · date (mono) and **Undo** → "Remove this payment?" (Remove / Keep) → `deleteSettlement`.
-- **TOTAL SPEND** — per-member share = sum of that member's `ExpenseSplit` amounts (settlement-independent). Row 1: name + the amber share; row 2: the "Paid ₹X − gets back ₹Y" formula (linked members: "Paid X · part of <account>"); expands to a per-expense breakdown.
-- **WHO PAID WHAT** — one card, per member: amount paid, progress bar and %.
+**Balances tab (E1, E2)** — "Settle up" + count pill, "+ Record a payment" (≥ 2 parties), one card of debt rows (payer initial on oweBg, "**A** owes **B**", amount in owe, ✓ Settle); "All settled up!" when none. "Settled" + green count: "**X** paid **Y**", "₹5,000.00 · 27 Nov", outlined Undo → "Remove this payment?" (I4). "Total spend": one card of rows (avatar, formula "Paid ₹X − gets back ₹Y" / "+ owes" / "· part of A & B", share from summed splits in **ink**, chevron → per-expense breakdown tile). "Who paid what": name, amount, `formatShare` %, 6 dp ink bar of the share of the total.
 
-**Tab 4 — Charts**  
-"Spending by category": `InteractivePieChart` with the exact total in the hole and a legend row (dot, name, amount, %) for **every** category. "Member balances" (per member, unmerged, non-zero only): `MemberBalanceChart` — signed amount (`+` owed / `−` owes) **and** an Owed / Owes badge on each bar, never colour alone. Empty state when there are no expenses.
+**`PaymentSheet` (E3)** — "Settle up" / "Record a payment"; Paid by / Paid to select fields (avatar menus, selected row on tile with ✓); amount field (26/700, label "Amount · owed ₹X" for a suggested pair, a "Full" button when the amount differs); banners: partial (pending), overpay (pending), same person (owe); Date field; Cancel / Record payment.
 
-**Dialogs:** AddMember, EditGroup (badge emoji ≤ 2 chars, name, description — currency is not editable per group), delete expense, delete group, export error, no-members, rename/unlink account, remove member. Destructive confirmations use `DestructiveDialog` (error-coloured button).
+**Charts tab (F1, F2)** — "Spending by category" card: 200 dp donut (28 dp ring, 3 dp gaps), exact total in the hole; tapping a slice or legend row dims the rest to 25 % (150 ms), thickens the selected ring and shows label / amount / %. Legend rows: 12 dp rounded swatch, name, exact amount, whole %. "Member balances" card ("owes ← · → owed"): diverging bars around a centre axis (owe left, owed right) with signed whole-unit labels (`formatMoneyWhole`).
 
-### AddExpenseScreen
-Top bar: **✕** (discard — "Discard this expense?" / "Discard changes?" when `hasUnsavedChanges()`), "Add expense" / "Edit expense", and in edit mode a **delete** action (tonal icon button in the expense colour → "Delete expense?" → `AddExpenseViewModel.deleteExpense()`, which closes via `saved`). Full-screen spinner while `isInitializing`. Form:
-- **Amount hero** (`MonoHero`, currency prefix) — or **TOTAL FROM ITEMS** (computed) when items exist.
-- **Description \***, then **Paid by | Date** side by side (`PaidBySelector`, `ExpenseDateField`; stacked at `fontScale ≥ 1.3`; new expenses default to "you"), then **Category** (`CategoryGrid`: **3 × 3** radio tiles, 2 columns at `fontScale ≥ 1.3`).
-- **Split:** one selector — **Equal | Percent | Amount | Itemised** (`FsSegmented`; wrapping chips at `fontScale ≥ 1.3`).
-  - Equal / Percent / Amount → `MemberSplitSection`: "SPLIT AMONG · n of m" (+ "/ person" for Equal), a card of checkbox rows (avatar, name, exact cent share or a mono % / amount field).
-  - **Itemised** → adds the first item (via "Replace split data?" only when an amount or custom splits would be lost); leaving it asks **"Remove bill items?"** → `onClearItems(type)` (DB-backed items are deleted on save; their total stays as the amount).
-  - Items: the shared **`BillItemsSection`** (`ui/components/BillItemsSection.kt`, also used by Scan Bill): "BILL ITEMS · n" + total; the proportional setting (`ProportionalAdjustmentsToggle` — a switch row with an ⓘ button that opens an explanation dialog); then **one card listing every item as a one-line summary** (name — "Untitled item" in pending colour when blank —, who shares it: "Everyone" / names / "Asha 60% · …" / "Asha ×2" / "In proportion to everyone's items", and the amount). Tapping a line opens its **editor — one at a time** (`expandedId`, saveable); a newly added item opens automatically, scanned items start collapsed. The editor uses the dense `FsKit` controls (`CompactField` 40 dp, `MiniChip` / `MiniSegmented` 32 dp): name + collapse; mono amount (`/unit` in QUANTITY) + `= | % | Qty` (TalkBack: "Split equally / by percentage / by quantity"; hidden for proportional adjustment rows, which show `ProportionalSplitNote`); who shares it (`=` member chips, empty = everyone, "/ person"; `%` per-member fields + "Total x%"; `Qty` per-member `×` fields + "n × price = total"); then **Discount** and (in proportional mode) **Tax / fee** chips and **Remove**. **Add item** (outlined pill) below the card.
-- Error banner; **sticky bottom Save pill** ("Save expense" / "Save changes", spinner while `isLoading`) that rides above the keyboard. Navigates back on `saved`.
+### AddExpenseScreen (G1–G6)
+Top bar: ✕ (asks "Discard this expense?" / "Discard changes?" — I6 — when `hasUnsavedChanges()`; also on system/predictive back), "Add expense" / "Edit expense", the amount on the right once the amount card scrolls away (with a bottom line), and in edit mode a red trash → "Delete expense?" (I2). Edit mode shows a **skeleton** of the form (G6) while `isInitializing`. Form: **Amount card** (₹ 28/700 ink2 + 40/800 value; tapping the card focuses it) or **Total from items** (G5); Description *; **Paid by | Date** side by side (`PaidBySelector`, `ExpenseDateField`; stacked at fontScale ≥ 1.3); **Category** chips with icons (`CategoryChips`). Without items: Equal / Percent / Amount (`FairSegmented`), "Split among · n" with "₹X/person" / "Total 100.0% ✓" / "₹X of ₹Y", member rows (22 dp checkbox, avatar, name (+ live ₹ for %), share / 84×40 value box / "not involved"), then "Bill items (optional)" + dashed Add item (→ "Replace split data?" I5 when an amount or custom splits would be lost). With items: `BillItemsSection` (G4/G5) — removing the last item returns to the standard split (`onRemoveItem` pre-fills the amount). Sticky bottom Save bar ("Save expense" / "Save changes", 52 dp ink pill, above the keyboard).
 
-### ScanBillScreen
-Three phases; the top bar title/subtitle change ("Scan bill / AI receipt scanner" — "One-time setup" without a key; "Reading your bill / This takes a few seconds"; "Review & assign / Assign items to members").
+**`BillItemsSection`** (shared with Scan) — "Bill items · n" + total, the proportional checkbox tile (status line: none marked / n lines split by share / split like other items), then **one card per item**: open = index circle (tap to close), name field, red remove circle; amount field (`/unit` for qty) + "+/−" discount toggle (ink "−" when on); "Tax, fee or discount" checkbox (proportional mode); compact segmented "= Equal | % Share | × Qty"; Equal → member chips (✓ when picked, empty = everyone) + "₹X/person"; % → 2-column % boxes + "Total: 100.0% ✓"; Qty → 3-column × boxes + "n units × ₹p = ₹t"; proportional adjustment rows show "∝ Split in proportion to each person's items" instead. Closed = index, name + who shares it, "−" discount mark, amount, chevron. New items open; scanned / loaded items start closed (open ids are saveable). Dashed "Add item" below.
 
-**Phase 1 — Capture**  
-Without a saved key (`hasApiKey == false`): **"Set up bill scanning"** (key tile, explanation, `ApiKeyForm` in a card; scrollable, `imePadding`). With a key: 96 dp document-scanner badge, "Scan a receipt or bill", **Take photo** (primary pill; requests `CAMERA`, then `TakePicture` into a FileProvider URI; disabled until the temp file exists) and **Choose from gallery** (tonal pill, `GetContent`), an error banner after a failed scan, and a **key status card** ("Gemini key saved · Stored on this phone only" + **Change** → `ApiKeyDialog` with `currentApiKey()`). Camera temp file `bill_*.jpg` is created in `cacheDir` on `Dispatchers.IO` and deleted in `DisposableEffect.onDispose`. The system camera is used on purpose (no in-app viewfinder).
+### ScanBillScreen (H1–H4)
+Top bar: "Scan bill" / "Analyzing…" (with an indeterminate 4 dp ink bar) / "Review items" + "Assign items to members". **Capture (H1):** 80 dp scan tile, "Scan a receipt or bill" (26/800), helper line, a small "Gemini key saved · Change" link (→ `ApiKeySheet`), error banner, and Take photo (ink, 56 dp; camera permission + `TakePicture`) / Choose from gallery (outlined) at the bottom. Without a key (H2): key tile, "Set up bill scanning", intro, `ApiKeyForm(stepsInCard = true)`. **Processing (H3):** "Analyzing your bill…", "This takes a few seconds", a skeleton card of item rows, "Reading items, prices, tax and the receipt date". **Review (H4):** Description, single-row category chips, Paid by | Date, receipt check banner (green "Items match the receipt total" or amber "Items add up to X, but the receipt total is Y (Z short/over)."), `BillItemsSection`, Member summary card (rows + Total), sticky Save. Back in review → "Discard this bill?". Camera temp file handling and process-death snapshot unchanged.
 
-**Phase 2 — Processing**  
-Progress ring around a receipt icon, "Analysing your bill…".
-
-**Phase 3 — Review & Assign**  
-- TOTAL FROM ITEMS hero, Description, **Paid by | Date** (defaults to you; date defaults to the receipt's printed date when plausible — `receiptDateMillis`: not in the future, ≤ 1 year old), `CategoryGrid`.
-- The shared `BillItemsSection` (see AddExpenseScreen): proportional switch + ⓘ, collapsed item summaries with one open editor, **Add item**.
-- **Receipt total check** (`ReceiptTotalCheck`, only when `receiptTotal != null`): income banner "Items match the receipt total", or a pending banner "Items don't match the receipt" with the over/short hint. Advisory only.
-- **Member summary** card — per-member totals from `memberTotals()` (pending colour) plus Total.
-- Error banner; sticky **Save expense** pill.
-
-In REVIEW, the top-bar back and system back (`BackHandler`) show "Discard this bill?" → `resetToCapture()`; other phases pop the screen. The REVIEW state is snapshotted (`encodeScanReview`) into `SavedStateHandle["scan_review"]` and restored after process death (a scan still in PROCESSING is not); leaving REVIEW clears it.
-
-### ApiKeyForm / ApiKeyDialog *(component, `ApiKeyDialog.kt`)*
-`ApiKeyForm(initialKey, onSaved, externalError)` — three numbered steps (open AI Studio → "Create API key" → paste here), a **Get a free key** tonal pill (opens `GeminiService.API_KEY_URL` via `LocalUriHandler`), a masked mono field with **Paste** (clipboard, through `cleanApiKey`, which strips whitespace / line breaks / quotes) and show/hide, **Verify & save** (calls `GeminiService.validateKey`; only invokes `onSaved` once Google accepts the key; inline error banner otherwise; key text is `rememberSaveable` because the user leaves for the browser), and a **privacy note** (the key stays on the phone and is only sent to Google). The caller persists the key. Used by:
-- `ScanBillScreen` — the "Set up bill scanning" panel (key set up **before** a photo is taken), and the capture screen's **Change** key action.
-- `ApiKeyDialog(currentKey, onSave, onDismiss)` — `AlertDialog` wrapper, pre-filled with the stored key, opened from HomeScreen's overflow menu.
-Don't assume a key format — Google keys have started with `AIza` and with `AQ.`.
+### ApiKeyForm / ApiKeySheet *(`ApiKeyDialog.kt`)*
+`ApiKeyForm(initialKey, onSaved, externalError, stepsInCard)` — numbered steps (24 dp ink circles) in a tile (or bordered card), outlined "Get a free key ↗", key field with Paste and show/hide, "Verify & save" (validates with `GeminiService.validateKey` before `onSaved`; error under the field), footnote "Saved on this phone. You can change it later in Settings › Gemini API key." `ApiKeySheet` wraps it in a bottom sheet with `API_KEY_INTRO`; `ApiKeyDialog` is an alias. Don't assume a key format — Google keys have started with `AIza` and with `AQ.`.
 
 ---
 
@@ -629,70 +597,41 @@ File: `util/ApiKeyManager.kt`
 
 ## PDF Export
 
-File: `util/PdfExporter.kt`
+File: `util/PdfExporter.kt` (J1, J2 — always the light palette).
 
 - `export(group, members, expenses, splits, balances, debts, settlements = [], expenseItems = [], itemShares = [], currencySymbol = currencySymbolFor(group.currencyCode)): Uri`. Callers pass the live app-wide symbol; the default is a legacy fallback.
 - Output: `cacheDir/FairShare_<groupName with non-alphanumerics → _>.pdf`, returned as a FileProvider URI (`${packageName}.provider`, `cache-path`). `GroupScreen` shares it via `ACTION_SEND` chooser "Share Expense Report".
-- Format: A4 (595 × 842 pt), 40 pt margins, the app's **light palette** (ink #18181B / #52525B / #71717A, emerald #00633F, income/expense/pending tones). Fonts: the bundled variable fonts loaded with `ResourcesCompat.getFont`, weight set per `Paint` via `fontVariationSettings = "'wght' N"` (titles Plus Jakarta Sans, text Instrument Sans, figures Spline Sans Mono). All amounts go through `formatMoney` (minus before the symbol, grouping, locale-independent) and percentages through `formatPercent`. Text that might overflow is shortened by measured width (`fit`).
-- **Page 1 (summary):** emerald header band ("FairShare / Expense report", generated timestamp, "Amounts in ₹"), group emoji + name + description, period (mono), **KPI strip** (Total spent / Expenses / Members), **MEMBER BALANCES** table, **PAYMENTS TO SETTLE** (outstanding debts on expense-tone rows — "X owes Y", plural "owe" for linked accounts — then recorded settlements on income-tone rows "X paid Y · Settled <date>"), **SPENDING BY CATEGORY** (table: swatch, name, amount, % — and a donut with the exact total in the hole). If the category section doesn't fit under the balances it gets **its own page** (`drawCategorySection`), and the ledger starts one page later. Footer on every page.
-- **Member balances table** receives **account-merged** balances: a linked account gets one row (Paid/Share summed over `MemberBalance.memberIds`) followed by an indented `· name` sub-row per member with their own Paid/Share and no Balance.
-- **Share column** = sum of raw `ExpenseSplit.amount` for that member (`memberShareMap`), NOT derived from `netBalance`.
-- **Ledger pages:** emerald band "Expense ledger · n expenses · Page p", columns Date (mono) / Description / Paid by / Category chip (the category's light tile colours) / Amount, sorted `date DESC`. Under each expense: split lines `· name`, %, amount; then for itemised expenses **BILL ITEMS** — each item two lines: `▸ name` (+ a **Tax / fee** tag for adjustment lines) and amount (red when negative), then a detail line: the shared `itemShareLabel()` (everyone → "All members (equal)"), prefixed with "In proportion to each person's items" for proportional adjustments or "qty × unit price" for QUANTITY items. Grand total at the end.
-- **Page-break math:** `blockH = ROW_H (16) + splits × SPLIT_H (12) + [ITEM_LBL (11) + items × ITEM_H (21)]`; a new page starts when `y + blockH + GAP_H (7) > PH − 60`.
+- A4 (595 × 842 pt), 36 pt margins, Archivo (one static file per weight, `tnum`). Money via `formatMoney`, category % via `formatShare` (same whole-percent rule as the app's chart).
+- **Page 1:** ink band ("Fair" + accent "Share", "Expense Report", timestamp), "🏖️ name", "description · period", three stat tiles (Total spent / Expenses / Members), **Member balances** (Member / Paid / Share / Balance; account-merged rows, linked accounts with `· name` sub-rows that have Paid/Share but no Balance; Share = summed `ExpenseSplit.amount`), **Payments to settle** (oweBg rows "**A** owe(s) **B**" + amount; settled rows on owedBg "**A** paid **B** (Settled 27 Nov)"), **Spending by category** (legend + donut with the exact total). When the category section doesn't fit it gets its own page (with the continuation header).
+- **Page 2+:** continuation header ("🏖️ name · Expense Report", timestamp, hairline). **Expenses** title with "n expenses · ₹total", columns Date · Expense (name / "Paid by X · Category") · Split · Amount, newest first. Split summary: "Equal · n people · ₹X each", "Percent · A 40% · B 60%", "Custom · A ₹X · …", "Itemised · n lines" (wrapped). Itemised expenses add a **Bill items** sub-table on a tile (item · assigned to (`itemShareLabel`, wrapped) · amount; " ∝" marks proportional adjustment lines) ending in **Total from items**. A final **Total** row. Blocks are measured before drawing; a block that doesn't fit starts a new page. Footer "FairShare · Expense Report · Page n" on every page.
 - `categoryColorInt` is `Category.color().toArgb()` — one palette for the app and the PDF.
 
 ---
 
 ## Charts
 
-File: `ui/components/Charts.kt`
-
-- `ChartEntry(label, value: Double, color)`.
-- `InteractivePieChart(entries, modifier, chartSize = 220.dp, currencySymbol, holeColor = fs.card)` — donut on `Canvas` (inner radius 62 %). Tapping a slice (or its legend row) highlights it (others dim to 30 %, a gap separates it) and shows its amount, label and % in the hole; otherwise the hole shows the exact total. The legend lists every entry (dot, name, mono amount, %).
-- `MemberBalanceChart(balances: List<Pair<name, net>>, currencySymbol)` — per row: name, signed amount (`+₹` / `−₹`), an Owed / Owes badge, and a bar scaled to the largest |balance| in the income / expense colour.
+File: `ui/components/Charts.kt` — see Screens › Charts tab. `InteractivePieChart(entries, modifier, chartSize = 200.dp, currencySymbol)` (selection is saveable, keyed by the labels); `MemberBalanceChart(balances: List<Pair<name, net>>, currencySymbol)`. Both expose merged semantics (totals / "is owed" / "owes") for TalkBack.
 
 ---
 
 ## Design System
 
-Material 3, **light and dark** (follows the system; `FairShareTheme(darkTheme = isSystemInDarkTheme())`). **No dynamic colour** — the brand and the money tones never shift with the wallpaper. Splash stays dark.
+"Warm paper" — `design_handoff_fairshare_redesign/README.md` is the spec (tokens, components, screens). Light / dark / system (`ThemeMode`, Settings › Theme); optional **Match wallpaper colours** (Android 12+): the dynamic scheme replaces the paper/ink roles (`paletteFromDynamic`) and money colours are only harmonised (`harmonize`: hue ≤ 15° towards the wallpaper primary, HSL). Splash and PDF are always the designed light palette.
 
 ### Colour (`theme/Color.kt`)
-- `LightScheme` / `DarkScheme` — neutral zinc surfaces with **no green tint**; emerald only for primary actions, active states and money owed to you.
-
-| Role | Light | Dark |
-|---|---|---|
-| primary / onPrimary | #00633F / #FFFFFF | #78DAA6 / #003822 |
-| primaryContainer / on | #C6FFDB / #002112 | #0A5236 / #C6FFDB |
-| secondary / container | #436651 / #C2E9CF | #A9CFB6 / #2B4E3B |
-| tertiary (not used for money) | #8F3B3B | #FFB3B0 |
-| error / container | #BA1A1A / #FFDAD6 | #FFB4AB / #7A161A |
-| background = surface | #FAFAFA | #0B0B0D |
-| surfaceContainerLowest … Highest | #FFFFFF, #F4F4F5, #EEEEF0, #E4E4E7, #D4D4D8 | #070708, #141416, #1A1A1D, #232327, #2E2E33 |
-| onSurface / onSurfaceVariant | #18181B / #52525B | #F2F2F4 / #A8A8B0 |
-| outline / outlineVariant | #71717A / #D4D4D8 | #6E6E78 / #36363C |
-
-- **`MaterialTheme.fs`** (`FairShareColors` via `LocalFairShareColors`): fixed money tones, each a `ToneSet(color, onColor, container, onContainer)` — **income** (owed to you / settled), **expense** (you owe / borrowed), **pending** (unsettled / proportional adjustments) — plus `card` (light #FFFFFF, dark #141416), `cardBorder` (light hairline #E4E4E7, none in dark — white cards on #FAFAFA would otherwise vanish) and `isDark`. `toneFor(amount)` picks income / expense / null. Never colour-only: pair a tone with a sign, word or icon.
-- **Tonal pairs** derived from a stored hue (any `avatarColor` in the DB works): `avatarColors(hue, dark)` (solid container + initial colour, ≥ 4.5:1) and `categoryTileColors(accent, dark)` (tinted tile + darker icon in light mode, ≥ 3:1). Checked by `TonalPairsTest`.
+- **`MaterialTheme.palette`** (`FairPalette`): `bg` #F3F2F2 / #161514, `card` #FBFAFA / #1F1D1C, `field` #EAE9E9 / #2A2827, `tile` #EFEEEE / #262423, `line` #E2E0E0 / #353231, `chip` #C9C6C6 / #4A4645, `ink` #201E1D / #F3F2F2, `ink2` #605D5D / #BAB6B6, `onInk`, `accent` #EC3013 / #FF563C (brand only: wordmark, cursor, splash tile), `scrim` rgba(32,30,29,.45) / rgba(0,0,0,.6), plus `action` / `onAction` (= ink / onInk; the wallpaper primary with dynamic colour) for primary buttons, FAB, selected chips, checkboxes.
+- **`MaterialTheme.money`** (`MoneyColors`): `owed` #1C6E3D / #6FCF8A (+ container), `owe` #AE1800 / #FF8A75 (+ container), `pending` #8A5A00 / #F0B34A (+ container); `forBalance(amount)`. Ink = actions & selection, green = owed to you, red = you owe / destructive, amber = pending only. Never colour alone — pair with a sign, word or icon.
+- The M3 `ColorScheme` is derived (`schemeFor`): primary = ink, secondary = accent, error = owe, surfaces = paper (no tonal tint).
+- Category colours (charts + PDF only): FOOD #EF5350 · TRAVEL #29B6F6 · UTILITIES #FFCA28 · ENTERTAINMENT #66BB6A · SHOPPING #7E57C2 · HEALTH #EC407A · DRINKS #FF7043 · BEVERAGES #26C6DA · OTHER #78909C. Category tiles and avatars in the UI are neutral (`field`); your avatar is ink-filled.
 
 ### Typography (`theme/Type.kt`)
-Three bundled variable fonts (`res/font`, each weight a `FontVariation` instance):
-- **Plus Jakarta Sans** — headlines and titles: headlineLarge 32 / headlineMedium 24 / headlineSmall 20 (Bold / SemiBold / SemiBold), titleLarge 20 Bold, titleMedium 16, titleSmall 14 SemiBold. No `displayLarge` on purpose.
-- **Instrument Sans** — body and labels: bodyLarge 16 / bodyMedium 14 / bodySmall 13 Regular; labelLarge 14 / labelMedium 12 / labelSmall 11 SemiBold.
-- **Spline Sans Mono** — **only** money, percentages and dates (never prose): `MonoHero` 28 Bold, `MonoAmount` 15 SemiBold, `MonoCaption` 12 Medium (all `tnum`). The font has no ₹ glyph; Android falls back for that one character.
-- All styles have explicit line heights; text scales with the system font.
+One bundled family, **Archivo** 400/500/600/700/800 (`res/font/archivo_*.ttf`, OFL in `assets/licenses/OFL-archivo.txt`). Every style carries `fontFeatureSettings = "tnum"`. Roles: displayLarge 40/800 (Home net, amount field), displayMedium 32/800 (group balance), displaySmall 28/800 (large group title), headlineLarge 26/800, headlineMedium 22/800 (wordmark), headlineSmall 22/700 (dialog titles), titleLarge 20/700, titleMedium 16/600, titleSmall 15/600, bodyLarge 16, bodyMedium 14, bodySmall 13, labelLarge 14/600, labelMedium 13/600, labelSmall 12/600. Number aliases: `NumDisplay`, `NumHeadline`, `NumTitle`, `NumBody` (15/600), `NumCaption`.
 
 ### Shape, spacing, motion (`theme/Shape.kt`)
-`Radius`: sm 6 (badges), default 12 (inputs, item rows, icon tiles), md 16 (cards, FABs), lg 20 (hero cards), xl 28 (sheets, dialogs); `ShapeFull` for pills, chips, search, primary buttons. `Space`: 8 dp grid (4 dp micro-step), 16 dp page margin, 24 dp section gap, 88 dp FAB clearance. `Motion`: 150 ms EaseOut for chips / tabs / expanding cards; 250 ms decelerate `CubicBezierEasing(0.2, 0, 0, 1)` with a 60 % scrim for sheets and the speed-dial. Elevation is tonal (surface steps), not shadows.
+`Radius`: checkbox 6, tile 12, field 14, menu 16, card 20, sheet / dialog 28; `ShapeFull` for chips, buttons, segmented, FAB, search. `Space`: 4 dp base, gutter 16, card padding 16, rows 12×14, card gap 10, field gap 14, section header 22 top / 10 bottom. `Motion`: 150 ms (chips, donut), 200 ms (row expand), 250 ms (sheets, scrim). Flat: cards have a 1 dp `line` border and no shadow; only menus and the selected segment get a soft shadow.
 
-### Kit (`ui/components/FsKit.kt`)
-`FsCard` (standard card), `HeroCard` (surfaceContainer, 20 dp), `SectionLabel` (uppercase heading), `MemberAvatar`, `CategoryTile`, `TonePill`, `MoneyText`, `CountPill`, `PrimaryPillButton` / `TonalPillButton` / `OutlinedPillButton`, `FsSegmented` (M3 single-choice segmented row with TalkBack labels), `fsFieldColors()` (filled tonal fields, outline only when focused), `FieldLabel`, `MessageBanner` (tone banners), `EmptyState`, `Hairline`. Use these instead of styling raw `Box`es.
-
-### Category colours (charts, tiles, PDF)
-FOOD #EF5350 · TRAVEL #29B6F6 · UTILITIES #FFCA28 · ENTERTAINMENT #66BB6A · SHOPPING #7E57C2 · HEALTH #EC407A · DRINKS #FF7043 · BEVERAGES #26C6DA · OTHER #78909C. Icons are Material icons (`Category.icon()`); emojis are used only for the user-chosen group badge.
-
-### Avatar colours
-12-colour `avatarPalette`, assigned deterministically: `avatarPalette[abs(name.hashCode()) % 12]` via `nameToAvatarColor(name)`. Displayed through `avatarColors()` tonal pairs.
+### Kit (`ui/components/FairKit.kt`)
+`FairCard`, `FairDivider`, `SectionHeader`, `FieldCaption`, `IconTile`, `StatTile`, `StatusPill` (`PillTone`), `FairProgressBar`, `MoneyText`, `Avatar` / `AvatarStack`, `FairTextField` (String and TextFieldValue; label above value, 2 dp ink focus ring, error/supporting, prefix/prefixStyle, trailing), `FairSelectField` (dropdown/date field), `FairBanner`, `FairChip` / `CategoryChip`, `PillButton` (`PillStyle` Primary / Outlined / Destructive / OutlinedDestructive / Text; `PillSize` Large 52 / Medium 48 / Dialog 44 / Compact 40 / Small 34), `FairExtendedFab`, `FairSegmented` (+ `compact`), `FairBottomSheet` + `SheetActions`, `ConfirmDialog` (`DialogTone`), `GroupBottomNav`, `FairDropdownMenu` / `FairMenuItem`, `SettingsRow`, `RadioRow`, `FairCheckbox`, `FairSwitch`, `FairSnackbarHost` / `FairSnackbarVisuals` (spinner variant), `FairEmptyState`, `highlighted()`. Icons: `Lucide.*` (`res/drawable/lc_*.xml`, generated from the handoff's icon map). Use these instead of styling raw `Box`es.
 
 ---
 
@@ -738,17 +677,17 @@ Deterministic colour from name hash. Returns a value from `avatarPalette`.
 
 15. **Dialog state must survive rotation.** Use `rememberSaveable` for dialog flags and typed text; keep confirmation targets as saveable **ids** looked up in live state (entities can't go in a Bundle; if the row disappears the dialog just closes). Forms with view-model state snapshot themselves into `SavedStateHandle` (see `FormStateJson.kt`).
 
-16. **Accessibility conventions.** Every tappable thing is ≥ 48 dp (M3 `IconButton` / chips / `Tab`, `TapTarget` around small visuals, or `heightIn(min = MinTouchTarget)`), has a role (`clickable(role = …)`, `selectable(role = RadioButton/Tab)` for single choice, `toggleable(role = Checkbox/Switch)` for on/off), and is labelled (icon `contentDescription`, or `clearAndSetSemantics { contentDescription = … }` when the visible text is a symbol like `+/−` or `=`). Don't fade interactive text with `alpha` (it drops contrast below 4.5:1). Money is never shown by colour alone — pair income/expense tones with a sign, word or icon. Never put a fixed `height` around text — use `heightIn(min = …)` so it grows with the system font; layouts with several side-by-side labels switch to a wrapping/2-column layout at `LocalDensity.current.fontScale ≥ 1.3`. The one exception to 48 dp is the open bill-item editor's dense controls (`CompactField` 40 dp, `MiniChip` / `MiniSegmented` 32 dp, ≥ 6 dp apart), which repeat per line item.
+16. **Accessibility conventions.** Every tappable thing is ≥ 48 dp (M3 `IconButton` / chips / `Tab`, `TapTarget` around small visuals, or `heightIn(min = MinTouchTarget)`), has a role (`clickable(role = …)`, `selectable(role = RadioButton/Tab)` for single choice, `toggleable(role = Checkbox/Switch)` for on/off), and is labelled (icon `contentDescription`, or `clearAndSetSemantics { contentDescription = … }` when the visible text is a symbol like `+/−` or `=`). Don't fade interactive text with `alpha` (it drops contrast below 4.5:1). Money is never shown by colour alone — pair income/expense tones with a sign, word or icon. Never put a fixed `height` around text — use `heightIn(min = …)` so it grows with the system font; layouts with several side-by-side labels switch to a wrapping/2-column layout at `LocalDensity.current.fontScale ≥ 1.3`. The one exception to 48 dp is the open bill-item editor's dense controls (44 dp fields, the compact 32 dp segmented control, 40 dp remove / discount buttons), which repeat per line item.
 
 
-17. **Colours come from the theme.** Use `MaterialTheme.colorScheme` and `MaterialTheme.fs` (income / expense / pending, card, cardBorder) — no hex colours in screens (the splash and the PDF palette are the only exceptions). Both light and dark must work; there's no dynamic colour. Mono (`MonoHero` / `MonoAmount` / `MonoCaption`) is for figures and dates only.
+17. **Colours come from the theme.** Use `MaterialTheme.palette` and `MaterialTheme.money` — no hex colours in screens (the PDF palette and the splash's "F" glyph are the only exceptions). Light, dark and wallpaper colours must all work; money colours are never replaced, only harmonised. One font (Archivo, tabular figures everywhere).
 
 ---
 
 ## Testing
 
 - **Migration tests** (`data/db/MigrationTest.kt`, Robolectric): build old databases (v1 by hand, v9 from `app/schemas/9.json`), open them with `AppDatabase.build()` so every migration runs and Room validates the result against the entities, then check the data. Add a case for every new migration.
-- Unit tests (JUnit 4.13.2, plain JVM): `data/model/AccountMergeTest.kt` (`BalanceMath.kt` is pure), `MoneyTest.kt` (cent allocation, no phantom balance after 30 equal splits, locale-independent parse/format under `Locale.GERMANY`), `ItemSplitCentsTest.kt` (itemised splits sum exactly incl. discounts, unassigned items rejected, QUANTITY edit round-trip), `MoneyRepairTest.kt` (`computeMoneyFixes`), `ui/screens/FormStateJsonTest.kt` (form snapshot round-trips, corrupt snapshots ignored), `ui/components/ApiKeyFormTest.kt` (`cleanApiKey`), `data/model/LegacyItemAssignmentsTest.kt` (`legacyItemShares`), `data/model/MeTest.kt` (name matching, linked-account balance, expense impact), `util/ExpenseDatesTest.kt` (picker ↔ local day across time zones, receipt-date validation) and `ui/screens/scan/ProportionalAdjustmentsTest.kt` (`ScanBillUiState.effectiveItems` / `memberTotals` / `totalMismatch` — proportional vs equal adjustments, discount sign, QUANTITY conversion, fallback), `data/model/MoneyFormatTest.kt` (`formatMoney` grouping, minus placement, rounding, locale independence; `formatPercent`) and `ui/theme/TonalPairsTest.kt` (avatar / category tile / money-tone contrast in both themes).
+- Unit tests (JUnit 4.13.2, plain JVM): `data/model/AccountMergeTest.kt` (`BalanceMath.kt` is pure), `MoneyTest.kt` (cent allocation, no phantom balance after 30 equal splits, locale-independent parse/format under `Locale.GERMANY`), `ItemSplitCentsTest.kt` (itemised splits sum exactly incl. discounts, unassigned items rejected, QUANTITY edit round-trip), `MoneyRepairTest.kt` (`computeMoneyFixes`), `ui/screens/FormStateJsonTest.kt` (form snapshot round-trips, corrupt snapshots ignored), `ui/components/ApiKeyFormTest.kt` (`cleanApiKey`), `data/model/LegacyItemAssignmentsTest.kt` (`legacyItemShares`), `data/model/MeTest.kt` (name matching, linked-account balance, expense impact), `util/ExpenseDatesTest.kt` (picker ↔ local day across time zones, receipt-date validation) and `ui/screens/scan/ProportionalAdjustmentsTest.kt` (`ScanBillUiState.effectiveItems` / `memberTotals` / `totalMismatch` — proportional vs equal adjustments, discount sign, QUANTITY conversion, fallback), `data/model/MoneyFormatTest.kt` (`formatMoney` grouping, minus placement, rounding, locale independence; `formatPercent`) `ui/theme/TonalPairsTest.kt` (palette text and money colours ≥ 4.5:1 in both themes, harmonise ≤ 15°) and `data/model/CompactMoneyTest.kt` (`formatMoneyCompact` units and rollover, `formatShare`, `formatMoneyWhole`).
 - Covered: linked members merge into one named balance; `simplifyDebts` yields one transaction from the account; settlement against the representative or the non-representative member both clear the account; fallback "A & B" naming; solo-only groups unchanged; an accountId held by one member is treated as solo.
 - No instrumented/UI tests (no `androidTest` source set, no `testInstrumentationRunner`, no androidx.test dependency).
 - Run: `./gradlew test` (or `./gradlew :app:testDebugUnitTest`).
@@ -799,7 +738,7 @@ Deterministic colour from name hash. Returns a value from `avatarPalette`.
 | `androidx.core:core-ktx` | 1.15.0 | |
 | `androidx.lifecycle` (runtime-ktx, viewmodel-ktx, viewmodel-compose, runtime-compose) | 2.8.7 | ViewModel, `viewModel()`, `collectAsStateWithLifecycle` |
 | `androidx.activity:activity-compose` | 1.9.3 | `setContent`, activity-result launchers |
-| Compose BOM | 2024.12.01 | ui, ui-graphics, material3, material-icons-extended, animation; ui-tooling (debug only) |
+| Compose BOM | 2024.12.01 | ui, ui-graphics, material3, material-icons-extended (still used by `Category.icon()`), animation; ui-tooling-preview (annotations); ui-tooling (debug only) |
 | `androidx.navigation:navigation-compose` | 2.8.5 | NavHost |
 | `androidx.room` (runtime, ktx, compiler via KSP) | 2.6.1 | Local SQLite ORM |
 | `kotlinx-coroutines-android` | 1.9.0 | Coroutines |
@@ -823,7 +762,7 @@ JSON is handled with the platform `org.json` classes. No third-party DI (Hilt/Ko
 - **Unlinking an account** leaves any settlements recorded against the representative on that one member, so individual balances can look lopsided afterwards (the dialog warns about this).
 - **Duplicate SQL** — `getSplitsForGroup`/`getSplitsForGroupOnce` and `getItemsForGroup`/`getItemsForGroupOnce` share identical query bodies. Update both if the schema changes.
 - **HomeViewModel loads all rows** — `getAllMembers`, `getAllExpenses`, `getAllSplits`, `getAllSettlements` are full-table flows; every change recomputes all groups' balances. Performance degrades at large scale.
-- **`formatCurrency` vs `formatCompact`** — `HomeScreen` has a private compact formatter (k / L / Cr for ₹/₨, k / M otherwise) for tight spots; `formatCurrency` uses full precision. Both are locale-independent.
+- **Money formats** (`data/model/Money.kt`, all locale-independent): `formatMoney` (full, the default everywhere), `formatMoneyCompact` ("₹83.7K", "₹1.54L", 3 significant figures — Home rows and strip only), `formatMoneyWhole` (chart labels), `formatShare` (whole-percent share of a total — chart, Who paid what, PDF), `formatPercent` (split percentages). The README asked for device-locale grouping; the app keeps its fixed "." decimal / "," grouping (Indian for ₹/₨) because device-locale output broke parsing before.
 - **Duplicate UI components** — resolved: `ItemFormState`, `BillItemsSection`, `PaidBySelector` and `CategoryGrid` are shared (`ui/screens/ItemFormState.kt`, `ui/components/BillItemsSection.kt`, `ui/components/ExpenseFormFields.kt`); the PDF reuses `Category.color()`. Remaining: the split math (`rawItemShares`) has one implementation, but the two screens still have separate (now small) bodies.
 - **`expense_splits.percentage` is 0.0 for EQUAL, AMOUNT and itemised splits** — only meaningful for PERCENTAGE. All display/export code recalculates percentage from `amount / expense.amount * 100`.
 - **API key stored as plaintext** — `ApiKeyManager` uses unencrypted `SharedPreferences`. Would need `EncryptedSharedPreferences` for a shared/enterprise deployment.

@@ -12,6 +12,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.withStyle
+import java.text.BreakIterator
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import com.splitexpense.data.db.entity.Member
 import com.splitexpense.ui.components.*
 import com.splitexpense.ui.theme.*
@@ -32,9 +47,30 @@ internal fun owesPhrase(
     return "$from $verb $to"
 }
 
+/**
+ * [owesPhrase] with the design's emphasis: names and amount in ink 600, the verb in ink2 —
+ * "**Arjun** owes **you** **₹6,248.98**".
+ */
+@Composable
+internal fun owesAnnotated(
+    fromId: String, fromName: String, toId: String, toName: String,
+    meIds: Set<String>, pluralIds: Set<String>, amount: String? = null,
+): AnnotatedString {
+    val from = if (fromId in meIds) "You" else fromName
+    val to = if (toId in meIds) "you" else toName
+    val verb = if (fromId in meIds || fromId in pluralIds) "owe" else "owes"
+    val strong = SpanStyle(fontWeight = FontWeight.SemiBold, color = MaterialTheme.palette.ink)
+    return buildAnnotatedString {
+        withStyle(strong) { append(from) }
+        withStyle(SpanStyle(color = MaterialTheme.palette.ink2)) { append(" $verb ") }
+        withStyle(strong) { append(to) }
+        if (amount != null) { append(" "); withStyle(strong) { append(amount) } }
+    }
+}
+
 // ── Dialogs ───────────────────────────────────────────────────────────────────
 
-/** Confirmation for a destructive action: error-coloured confirm button, plain cancel. */
+/** Confirmation for a destructive action (I2–I4): owe-filled confirm, text Cancel. */
 @Composable
 internal fun DestructiveDialog(
     title: String,
@@ -43,87 +79,82 @@ internal fun DestructiveDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
     dismiss: String = "Cancel",
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = { Text(text) },
-        confirmButton = {
-            Button(
-                onClick = onConfirm,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.error,
-                    contentColor = MaterialTheme.colorScheme.onError
-                )
-            ) { Text(confirm) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(dismiss) } }
-    )
-}
+    icon: ImageVector? = Lucide.Trash,
+) = ConfirmDialog(
+    title = title, body = text, confirmText = confirm, dismissText = dismiss,
+    onConfirm = onConfirm, onDismiss = onDismiss,
+    icon = icon, iconTone = DialogTone.Destructive, destructive = true,
+)
 
-/** Adds members one after another; stays open (listing who's in the group) until Done. */
+/**
+ * D2 — adds members one after another: name field + inline Add, "Added just now" chips, and Done.
+ * The field clears and keeps focus after each add. Email stays available as an optional field.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun AddMemberDialog(
-    existingMembers: List<Member>,
+internal fun AddMembersSheet(
     onDismiss: () -> Unit,
     onAdd: (String, String) -> Unit
 ) {
+    val p = MaterialTheme.palette
     var name by rememberSaveable { mutableStateOf("") }
     var email by rememberSaveable { mutableStateOf("") }
-    AlertDialog(
+    var added by rememberSaveable { mutableStateOf(listOf<String>()) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+
+    fun add() {
+        if (name.isBlank()) return
+        onAdd(name.trim(), email.trim())
+        added = added + name.trim()
+        name = ""
+        email = ""
+        runCatching { focus.requestFocus() }
+    }
+
+    FairBottomSheet(
         onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Outlined.PersonAdd, contentDescription = null) },
-        title = { Text("Add members") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
-                    value = name, onValueChange = { name = it },
-                    label = { Text("Name *") }, singleLine = true,
-                    shape = ShapeDefault, colors = fsFieldColors(), modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = email, onValueChange = { email = it },
-                    label = { Text("Email (optional)") }, singleLine = true,
-                    shape = ShapeDefault, colors = fsFieldColors(), modifier = Modifier.fillMaxWidth()
-                )
-                TonalPillButton(
-                    "Add member",
-                    onClick = {
-                        if (name.isNotBlank()) {
-                            onAdd(name.trim(), email.trim())
-                            name = ""
-                            email = ""
-                        }
-                    },
-                    enabled = name.isNotBlank(),
-                    icon = Icons.Outlined.PersonAdd,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (existingMembers.isNotEmpty()) {
-                    Hairline()
-                    SectionLabel("${existingMembers.size} ${if (existingMembers.size == 1) "member" else "members"} in this group")
-                    existingMembers.forEach { member ->
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            MemberAvatar(member.name, member.avatarColor, size = 32.dp)
-                            Column {
-                                Text(member.name, style = MaterialTheme.typography.bodyMedium,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (member.email.isNotBlank()) {
-                                    Text(member.email, style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                        }
-                    }
-                }
+        title = "Add members",
+        actions = { PillButton("Done", onDismiss, Modifier.weight(1f), style = PillStyle.Outlined) }
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FairTextField(
+                value = name, onValueChange = { name = it }, label = "Member name",
+                modifier = Modifier.weight(1f).focusRequester(focus),
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { add() }),
+            )
+            PillButton("Add", ::add, enabled = name.isNotBlank(), size = PillSize.Large,
+                modifier = Modifier.heightIn(min = 56.dp))
+        }
+        FairTextField(
+            value = email, onValueChange = { email = it }, label = "Email (optional)",
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { add() }),
+        )
+        if (added.isNotEmpty()) {
+            FieldCaption("Added just now")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                added.forEach { StatusPill(it, PillTone.Owed, leadingIcon = Lucide.Check, large = true) }
             }
-        },
-        confirmButton = { Button(onClick = onDismiss) { Text("Done") } }
-    )
+        }
+        Text("The field clears after each add, so you can keep typing names.",
+            style = MaterialTheme.typography.bodySmall, color = p.ink2)
+    }
 }
 
+/** Number of user-perceived characters (an emoji with a modifier counts as one). */
+private fun graphemeCount(text: String): Int {
+    val it = BreakIterator.getCharacterInstance()
+    it.setText(text)
+    var n = 0
+    while (it.next() != BreakIterator.DONE) n++
+    return n
+}
+
+/** C6 — Edit group: Emoji (≤ 2 characters) + Group name side by side, Description, Cancel / Save. */
 @Composable
-internal fun EditGroupDialog(
+internal fun EditGroupSheet(
     initialName: String,
     initialDescription: String,
     initialEmoji: String,
@@ -134,56 +165,50 @@ internal fun EditGroupDialog(
     var description by rememberSaveable { mutableStateOf(initialDescription) }
     var emoji       by rememberSaveable { mutableStateOf(initialEmoji) }
 
-    AlertDialog(
+    FairBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text("Edit group") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = emoji, onValueChange = { if (it.length <= 2) emoji = it },
-                        label = { Text("Badge") }, singleLine = true,
-                        shape = ShapeDefault, colors = fsFieldColors(), modifier = Modifier.width(88.dp)
-                    )
-                    OutlinedTextField(
-                        value = name, onValueChange = { name = it },
-                        label = { Text("Group name *") }, singleLine = true,
-                        shape = ShapeDefault, colors = fsFieldColors(), modifier = Modifier.weight(1f)
-                    )
-                }
-                OutlinedTextField(
-                    value = description, onValueChange = { description = it },
-                    label = { Text("Description (optional)") }, singleLine = true,
-                    shape = ShapeDefault, colors = fsFieldColors(), modifier = Modifier.fillMaxWidth()
+        title = "Edit group",
+        actions = {
+            SheetActions("Save", onConfirm = { if (name.isNotBlank()) onSave(name, description, emoji) },
+                onCancel = onDismiss, confirmEnabled = name.isNotBlank())
+        }
+    ) {
+        Column {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FairTextField(
+                    value = emoji, onValueChange = { if (graphemeCount(it) <= 2) emoji = it },
+                    label = "Emoji", modifier = Modifier.width(84.dp),
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 22.sp),
                 )
-                // Currency isn't edited per group — it's one app-wide setting (Home ⋮ → Currency).
+                FairTextField(
+                    value = name, onValueChange = { name = it }, label = "Group name *",
+                    modifier = Modifier.weight(1f),
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                )
             }
-        },
-        confirmButton = {
-            Button(onClick = { if (name.isNotBlank()) onSave(name, description, emoji) }, enabled = name.isNotBlank()) {
-                Text("Save")
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
-    )
+            Text("Emoji: up to 2 characters", style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                color = MaterialTheme.palette.ink2, modifier = Modifier.padding(top = 6.dp))
+        }
+        FairTextField(
+            value = description, onValueChange = { description = it }, label = "Description",
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+        )
+        // Currency isn't edited per group — it's one app-wide setting (Settings › Currency).
+    }
 }
 
+/** I8 — rename a linked account: one field, Cancel / Save. */
 @Composable
 internal fun RenameAccountDialog(initialName: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
     var name by rememberSaveable { mutableStateOf(initialName) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Rename account") },
-        text = {
-            OutlinedTextField(
-                value = name, onValueChange = { name = it },
-                label = { Text("Account name *") }, singleLine = true,
-                shape = ShapeDefault, colors = fsFieldColors(), modifier = Modifier.fillMaxWidth()
-            )
-        },
-        confirmButton = {
-            Button(onClick = { if (name.isNotBlank()) onSave(name.trim()) }, enabled = name.isNotBlank()) { Text("Save") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
-    )
+    ConfirmDialog(
+        title = "Rename account",
+        confirmText = "Save",
+        confirmEnabled = name.isNotBlank(),
+        onConfirm = { if (name.isNotBlank()) onSave(name.trim()) },
+        onDismiss = onDismiss,
+    ) {
+        FairTextField(value = name, onValueChange = { name = it }, label = "Account name *",
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words))
+    }
 }

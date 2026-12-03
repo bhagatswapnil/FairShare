@@ -1,137 +1,129 @@
 package com.splitexpense.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.Sell
-import androidx.compose.material.icons.outlined.Percent
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.splitexpense.SplitExpenseApplication
 import com.splitexpense.data.db.entity.Category
 import com.splitexpense.data.db.entity.ItemSplitMode
 import com.splitexpense.data.db.entity.Member
-import com.splitexpense.data.model.MINUS_SIGN
-import com.splitexpense.data.model.formatPercent
-import com.splitexpense.data.model.parseAmount
-import com.splitexpense.data.model.sanitizeDecimalInput
-import com.splitexpense.data.model.toWeightInput
-import com.splitexpense.ui.screens.ItemFormState
+import com.splitexpense.data.model.findMe
 import com.splitexpense.ui.theme.*
-import com.splitexpense.util.color
-import com.splitexpense.util.displayName
-import com.splitexpense.util.formatCurrency
-import com.splitexpense.util.icon
 
 // Form fields shared by Add / Edit Expense and Scan Bill review. Change them here, once.
 
-/** What TalkBack reads for an item split mode (the visible labels are "=", "%", "Qty"). */
+/** What TalkBack reads for an item split mode (the visible labels are "= Equal", "% Share", "× Qty"). */
 fun ItemSplitMode.spokenLabel(): String = when (this) {
     ItemSplitMode.EQUAL -> "Split equally"
     ItemSplitMode.PERCENTAGE -> "Split by percentage"
     ItemSplitMode.QUANTITY -> "Split by quantity"
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** The member in [members] that is "you" (the app-wide name from Settings), or null. */
+@Composable
+fun rememberMeId(members: List<Member>): String? {
+    val context = LocalContext.current
+    val settings = remember { (context.applicationContext as SplitExpenseApplication).appSettingsManager }
+    val myName by settings.myName.collectAsStateWithLifecycle()
+    return remember(members, myName) { findMe(members, myName)?.id }
+}
+
+/**
+ * G1 / G3 — Paid by: a select field (avatar + name) opening a menu of avatar rows; the selected
+ * row sits on `tile` with a ✓, and "you" reads "Swapnil (you)".
+ */
 @Composable
 fun PaidBySelector(
     members: List<Member>,
     selectedId: String,
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
+    meId: String? = rememberMeId(members),
 ) {
     var expanded by remember { mutableStateOf(false) }
     val selected = members.firstOrNull { it.id == selectedId }
-
-    Column(modifier) {
-        FieldLabel("Paid by")
-        ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
-            OutlinedTextField(
-                value = selected?.name ?: "",
-                onValueChange = {},
-                readOnly = true,
-                singleLine = true,
-                leadingIcon = {
-                    if (selected != null) MemberAvatar(selected.name, selected.avatarColor, size = 24.dp)
-                    else Icon(Icons.Outlined.Person, contentDescription = null)
-                },
-                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
-                shape = ShapeDefault,
-                colors = fsFieldColors(),
-                textStyle = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable)
-            )
-            ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                members.forEach { member ->
-                    DropdownMenuItem(
-                        text = { Text(member.name, style = MaterialTheme.typography.bodyMedium) },
-                        onClick = { onSelect(member.id); expanded = false },
-                        leadingIcon = { MemberAvatar(member.name, member.avatarColor, size = 28.dp) },
-                        contentPadding = ExposedDropdownMenuDefaults.ItemContentPadding
-                    )
-                }
+    val p = MaterialTheme.palette
+    Box(modifier) {
+        FairSelectField(
+            label = "Paid by",
+            value = selected?.name ?: "Choose",
+            onClick = { expanded = true },
+            onClickLabel = "Change who paid",
+            modifier = Modifier.fillMaxWidth(),
+            leading = selected?.let { s -> { Avatar(s.name, size = 20.dp, isYou = s.id == meId) } }
+        )
+        FairDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, modifier = Modifier.widthIn(min = 260.dp)) {
+            members.forEach { member ->
+                val isSel = member.id == selectedId
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            if (member.id == meId) "${member.name} (you)" else member.name,
+                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp,
+                                fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal)
+                        )
+                    },
+                    leadingIcon = { Avatar(member.name, size = 30.dp, isYou = member.id == meId) },
+                    trailingIcon = if (isSel) ({ Icon(Lucide.Check, contentDescription = "Selected", tint = p.ink) }) else null,
+                    onClick = { onSelect(member.id); expanded = false },
+                    modifier = Modifier.heightIn(min = 52.dp).background(if (isSel) p.tile else Color.Transparent)
+                )
             }
         }
     }
 }
 
 /**
- * All 9 categories as a 3×3 grid of radio tiles (2 columns at large font sizes, where
- * "Entertainment" can't fit a third of the width).
+ * Category chips with icons and full names (README › Category chips). Wrapping rows on Add expense
+ * (G1); [singleRow] scrolls them sideways (Scan review, H4).
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun CategoryGrid(selected: Category, onSelect: (Category) -> Unit) {
-    val columns = if (LocalDensity.current.fontScale >= 1.3f) 2 else 3
-    val dark = MaterialTheme.fs.isDark
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Category.entries.chunked(columns).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                row.forEach { cat ->
-                    val active = cat == selected
-                    val (tile, accent) = categoryTileColors(cat.color(), dark)
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(ShapeDefault)
-                            .background(if (active) tile else MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .then(if (active) Modifier.border(BorderStroke(1.5.dp, accent), ShapeDefault) else Modifier)
-                            .selectable(selected = active, role = Role.RadioButton) { onSelect(cat) }
-                            .heightIn(min = 52.dp)
-                            .padding(horizontal = 6.dp, vertical = 6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
-                    ) {
-                        Icon(cat.icon(), contentDescription = null,
-                            tint = if (active) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp))
-                        Text(
-                            cat.displayName(),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (active) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
-            }
+fun CategoryChips(selected: Category, onSelect: (Category) -> Unit, modifier: Modifier = Modifier, singleRow: Boolean = false) {
+    if (singleRow) {
+        Row(
+            modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Category.entries.forEach { CategoryChip(it, it == selected, { onSelect(it) }) }
         }
+    } else {
+        FlowRow(modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Category.entries.forEach { CategoryChip(it, it == selected, { onSelect(it) }) }
+        }
+    }
+}
+
+/** "Category" label + chips (kept under the old name used by Scan review). */
+@Composable
+fun CategoryGrid(selected: Category, onSelect: (Category) -> Unit) = CategoryChips(selected, onSelect)
+
+/** 14 sp / 600 form section label ("Category", "Split among · 3"). */
+@Composable
+fun FormLabel(text: String, modifier: Modifier = Modifier) {
+    Text(text, style = MaterialTheme.typography.labelLarge, modifier = modifier.semantics { heading() })
+}
+
+/** 26 dp `field` circle with a 12 sp / 700 number (bill item index). */
+@Composable
+fun IndexCircle(number: Int, modifier: Modifier = Modifier) {
+    Box(modifier.size(26.dp).clip(RoundedCornerShape(50)).background(MaterialTheme.palette.field),
+        contentAlignment = androidx.compose.ui.Alignment.Center) {
+        Text("$number", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
     }
 }
