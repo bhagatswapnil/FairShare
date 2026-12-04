@@ -24,7 +24,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -111,7 +114,8 @@ fun InteractivePieChart(
                 // Ring centre-line radius: r = 70 of a 200 viewport, like the design.
                 val r = size.minDimension * 0.35f
                 val center = Offset(size.width / 2f, size.height / 2f)
-                val gapDeg = if (entries.size == 1) 0f else Math.toDegrees((3.dp.toPx() / r).toDouble()).toFloat()
+                // 1.5 dp between slices (3 dp read as wide blank wedges, worst with many small slices).
+                val gapDeg = if (entries.size == 1) 0f else Math.toDegrees((1.5.dp.toPx() / r).toDouble()).toFloat()
                 sliceAngles.forEachIndexed { i, (start, sweep) ->
                     val width = if (i == selectedIndex) selectedRing.toPx() else ring.toPx()
                     drawArc(
@@ -125,19 +129,22 @@ fun InteractivePieChart(
                     )
                 }
             }
+            // Text fits inside the hole even with the thicker selected ring: inner radius =
+            // 0.35·size − selectedRing/2, with ~12 % margin each side. Amounts shrink to fit.
+            val holeText = (chartSize * 0.70f - selectedRing) * 0.76f
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.widthIn(max = chartSize * 0.56f)
+                modifier = Modifier.width(holeText)
             ) {
                 if (sel != null) {
                     Text(sel.label, style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp), color = p.ink2,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-                    Text(formatMoney(sel.value, currencySymbol), style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
+                    FitText(formatMoney(sel.value, currencySymbol),
+                        MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold), holeText)
                     Text(formatShare(sel.value, total), style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp), color = p.ink2)
                 } else {
-                    Text(formatMoney(total, currencySymbol), style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold),
-                        maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
+                    FitText(formatMoney(total, currencySymbol),
+                        MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold), holeText)
                     Text("Total", style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp), color = p.ink2)
                 }
             }
@@ -220,4 +227,25 @@ fun MemberBalanceChart(balances: List<Pair<String, Double>>, currencySymbol: Str
             }
         }
     }
+}
+
+/**
+ * One line of [text] in [style], shrunk (down to 9 sp) until it fits [maxWidth] — for amounts in
+ * the donut hole, which can't wrap or ellipsize.
+ */
+@Composable
+private fun FitText(text: String, style: TextStyle, maxWidth: Dp) {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val fitted = remember(text, style, maxWidth, density) {
+        val limit = with(density) { maxWidth.roundToPx() }
+        var size = style.fontSize.value
+        var s = style
+        while (size > 9f && measurer.measure(text, s, softWrap = false, maxLines = 1).size.width > limit) {
+            size -= 0.5f
+            s = style.copy(fontSize = size.sp, lineHeight = (size * 1.25f).sp)
+        }
+        s
+    }
+    Text(text, style = fitted, maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
 }
