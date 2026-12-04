@@ -507,11 +507,12 @@ private fun GroupHeader(
                 pend(Modifier.fillMaxWidth())
             }
         } else {
-            // 1.3fr · 0.7fr · 1.3fr, as in the design (the count needs less room than the amounts).
+            // The count tile takes just what "35 / Expenses" needs; the two amounts share the rest
+            // (a fixed 0.7 share broke "Expenses" over two lines on ~384 dp screens).
             Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                total(Modifier.weight(1.3f).fillMaxHeight())
-                count(Modifier.weight(if (expenseCount >= 100) 1f else 0.7f).fillMaxHeight())
-                pend(Modifier.weight(1.3f).fillMaxHeight())
+                total(Modifier.weight(1f).fillMaxHeight())
+                count(Modifier.fillMaxHeight())
+                pend(Modifier.weight(1f).fillMaxHeight())
             }
         }
     }
@@ -535,8 +536,9 @@ private fun HeaderTile(
             .padding(horizontal = 12.dp, vertical = 10.dp)
             .semantics(mergeDescendants = true) {}
     ) {
-        Text(value, style = NumBody, color = tone ?: p.ink, maxLines = 1, softWrap = false)
-        Text(label, style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp), color = tone ?: p.ink2)
+        Text(value, style = NumBody, color = tone ?: p.ink, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+        Text(label, style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp), color = tone ?: p.ink2,
+            maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
     }
 }
 

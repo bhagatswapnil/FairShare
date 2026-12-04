@@ -202,7 +202,10 @@ private fun SignedBalance(balance: Double?, currencySymbol: String) {
     )
 }
 
-/** Header tile of a linked account, then its members indented. */
+/**
+ * Header tile of a linked account (link icon, name and "Settles as one" on one line
+ * each, balance, ⋮ menu with Rename / Unlink), then its members indented.
+ */
 @Composable
 private fun LinkedAccountCard(
     account: MemberAccount,
@@ -216,26 +219,34 @@ private fun LinkedAccountCard(
     onDeleteRequest: (Member) -> Unit
 ) {
     val p = MaterialTheme.palette
+    var menuOpen by remember { mutableStateOf(false) }
     FairCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
         Row(
-            Modifier.fillMaxWidth().background(p.tile).padding(start = 14.dp, end = 6.dp, top = 14.dp, bottom = 14.dp),
+            Modifier.fillMaxWidth().background(p.tile).padding(start = 14.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Box(Modifier.size(40.dp).clip(CircleShape).background(p.card), contentAlignment = Alignment.Center) {
-                Icon(Lucide.Link, contentDescription = null, tint = p.ink, modifier = Modifier.size(22.dp))
+            Box(Modifier.size(36.dp).clip(CircleShape).background(p.card), contentAlignment = Alignment.Center) {
+                Icon(Lucide.Link, contentDescription = null, tint = p.ink, modifier = Modifier.size(18.dp))
             }
             Column(Modifier.weight(1f)) {
-                Text(account.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
-                Text("Settles as one · ${members.size} members",
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp), color = p.ink2)
+                Text(account.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { heading() })
+                // The members are listed right below, so no count here (it truncated on ~384 dp screens).
+                Text("Settles as one",
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp), color = p.ink2,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             SignedBalance(balance, currencySymbol)
-            IconButton(onClick = onRename, modifier = Modifier.width(40.dp)) {
-                Icon(Lucide.Pencil, contentDescription = "Rename ${account.name}", tint = p.ink)
-            }
-            IconButton(onClick = onUnlink, modifier = Modifier.width(40.dp)) {
-                Icon(Lucide.Unlink, contentDescription = "Unlink ${account.name}", tint = p.ink)
+            // Rename / Unlink behind one ⋮ (two icon buttons squeezed the name on ~384 dp screens).
+            Box {
+                IconButton(onClick = { menuOpen = true }, modifier = Modifier.width(40.dp)) {
+                    Icon(Lucide.EllipsisVertical, contentDescription = "${account.name} options", tint = p.ink)
+                }
+                FairDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    FairMenuItem("Rename", Lucide.Pencil, { menuOpen = false; onRename() })
+                    FairMenuItem("Unlink", Lucide.Unlink, { menuOpen = false; onUnlink() })
+                }
             }
         }
         members.forEach { member ->
