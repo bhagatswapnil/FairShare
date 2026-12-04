@@ -154,8 +154,8 @@ fun ApiKeyForm(
 private fun SetupStep(number: Int, text: String) {
     val p = MaterialTheme.palette
     Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
-        Box(Modifier.size(24.dp).clip(CircleShape).background(p.ink), contentAlignment = Alignment.Center) {
-            Text("$number", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = p.onInk)
+        Box(Modifier.size(24.dp).clip(CircleShape).background(p.action), contentAlignment = Alignment.Center) {
+            Text("$number", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = p.onAction)
         }
         Text(text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 2.dp))
     }

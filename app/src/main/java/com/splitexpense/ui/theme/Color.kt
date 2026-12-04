@@ -9,6 +9,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import kotlin.math.abs
 import kotlin.math.min
 
@@ -21,9 +22,11 @@ import kotlin.math.min
  * The design's named tokens. Screens read these through `MaterialTheme.palette`; the M3
  * [ColorScheme] is derived from the same values (see [schemeFor]) so stock M3 components match.
  *
- * [action] / [onAction] fill primary buttons, the FAB, selected chips and checkboxes. They equal
- * [ink] / [onInk] in the designed themes and become the wallpaper's primary colour only when
- * "Match wallpaper colours" (dynamic colour) is on.
+ * [action] / [onAction] fill primary buttons, the FAB, selected chips, checkboxes, focus rings and
+ * links; [actionContainer] / [onActionContainer] tint icon tiles, the nav pill and banners. They
+ * come from the chosen [AccentColor] (Settings › Appearance) — ink / field for the original
+ * monochrome design — or from the wallpaper with "Match wallpaper colours". [colourful] also turns
+ * on hued avatars and category tiles.
  */
 @Immutable
 data class FairPalette(
@@ -52,7 +55,72 @@ data class FairPalette(
     val scrim: Color,
     val action: Color = ink,
     val onAction: Color = onInk,
+    val actionContainer: Color = field,
+    val onActionContainer: Color = ink,
+    val colourful: Boolean = false,
+    /** Brown "note" tone (text / icon) for explanatory settings such as the proportional-split tile. */
+    val note: Color = Color(0xFF7A5233),
+    /** Tile behind [note]. */
+    val noteContainer: Color = Color(0xFFF4EADF),
 )
+
+/** A Material 3 tonal set for one theme: primary, on-primary, container, on-container. */
+@Immutable
+data class Tones(val primary: Color, val onPrimary: Color, val container: Color, val onContainer: Color)
+
+/**
+ * Settings › Appearance › Colour. Each accent is an M3-style tonal palette with light and dark
+ * tones, softened (≈ 20 % less saturated, as light as white text allows: ≥ 4.5:1). Pure green and
+ * red are left out because they mean owed / you owe; [EMERALD] is a blue-green, kept apart from
+ * the owed green by hue. [INK] is the original monochrome "Warm paper" design.
+ */
+enum class AccentColor(val label: String, val light: Tones, val dark: Tones) {
+    INK("Ink",
+        Tones(Color(0xFF201E1D), Color(0xFFF3F2F2), Color(0xFFEAE9E9), Color(0xFF201E1D)),
+        Tones(Color(0xFFF3F2F2), Color(0xFF201E1D), Color(0xFF2A2827), Color(0xFFF3F2F2))),
+    INDIGO("Indigo",
+        Tones(Color(0xFF5663C7), Color(0xFFFFFFFF), Color(0xFFDEE1F4), Color(0xFF1C2254)),
+        Tones(Color(0xFFC3C9F6), Color(0xFF151B47), Color(0xFF323967), Color(0xFFD6DAF5))),
+    DEEP_PURPLE("Deep purple",
+        Tones(Color(0xFF7562A7), Color(0xFFFFFFFF), Color(0xFFE7E3EF), Color(0xFF312848)),
+        Tones(Color(0xFFD3C4F7), Color(0xFF241547), Color(0xFF423267), Color(0xFFDFD6F5))),
+    TEAL("Teal",
+        Tones(Color(0xFF0C7A7A), Color(0xFFFFFFFF), Color(0xFFDDF5F5), Color(0xFF165A5A)),
+        Tones(Color(0xFF5EC8C8), Color(0xFF174545), Color(0xFF326767), Color(0xFFD9F2F2))),
+    EMERALD("Emerald",
+        Tones(Color(0xFF107B5D), Color(0xFFFFFFFF), Color(0xFFDDF5EE), Color(0xFF165A47)),
+        Tones(Color(0xFF7DD8B4), Color(0xFF154733), Color(0xFF326752), Color(0xFFD8F3E8))),
+    ROYAL_BLUE("Royal blue",
+        Tones(Color(0xFF4368C3), Color(0xFFFFFFFF), Color(0xFFDEE5F5), Color(0xFF1B2C55)),
+        Tones(Color(0xFFBACAF5), Color(0xFF152347), Color(0xFF324167), Color(0xFFD6DFF5))),
+    VIOLET("Violet",
+        Tones(Color(0xFF7458CB), Color(0xFFFFFFFF), Color(0xFFE4DEF5), Color(0xFF291A56)),
+        Tones(Color(0xFFD1C5F7), Color(0xFF211547), Color(0xFF3F3267), Color(0xFFDED6F5))),
+    OCEAN_BLUE("Ocean blue",
+        Tones(Color(0xFF10749E), Color(0xFFFFFFFF), Color(0xFFDDEEF5), Color(0xFF16465A)),
+        Tones(Color(0xFF92CBEF), Color(0xFF153447), Color(0xFF325367), Color(0xFFD6E9F5))),
+    PLUM("Plum",
+        Tones(Color(0xFF9F4F9A), Color(0xFFFFFFFF), Color(0xFFF1E2F0), Color(0xFF4B2549)),
+        Tones(Color(0xFFF4B4E9), Color(0xFF47153E), Color(0xFF67325E), Color(0xFFF5D6EF)));
+
+    fun tones(dark: Boolean) = if (dark) this.dark else light
+
+    companion object {
+        val DEFAULT = INDIGO
+        fun fromName(name: String?) = entries.firstOrNull { it.name == name } ?: DEFAULT
+    }
+}
+
+/** The paper palette for [dark] with [accent]'s action colours. */
+fun paletteFor(dark: Boolean, accent: AccentColor): FairPalette {
+    val base = if (dark) DarkPalette else LightPalette
+    val t = accent.tones(dark)
+    return base.copy(
+        action = t.primary, onAction = t.onPrimary,
+        actionContainer = t.container, onActionContainer = t.onContainer,
+        colourful = accent != AccentColor.INK,
+    )
+}
 
 val LightPalette = FairPalette(
     isDark = false,
@@ -82,6 +150,8 @@ val DarkPalette = FairPalette(
     onInk = Color(0xFF201E1D),
     accent = Color(0xFFFF563C),
     scrim = Color(0x99000000), // rgba(0,0,0,.6)
+    note = Color(0xFFD9B48F),
+    noteContainer = Color(0xFF2E251E),
 )
 
 /**
@@ -138,15 +208,15 @@ val MaterialTheme.money: MoneyColors
 fun schemeFor(p: FairPalette, m: MoneyColors): ColorScheme {
     val base = if (p.isDark) darkColorScheme() else lightColorScheme()
     return base.copy(
-        primary = p.ink,
-        onPrimary = p.onInk,
-        primaryContainer = p.field,
-        onPrimaryContainer = p.ink,
+        primary = p.action,
+        onPrimary = p.onAction,
+        primaryContainer = p.actionContainer,
+        onPrimaryContainer = p.onActionContainer,
         inversePrimary = p.card,
         secondary = p.accent,
         onSecondary = if (p.isDark) p.onInk else Color.White,
-        secondaryContainer = p.field,
-        onSecondaryContainer = p.ink,
+        secondaryContainer = p.actionContainer,
+        onSecondaryContainer = p.onActionContainer,
         tertiary = p.ink2,
         onTertiary = p.card,
         tertiaryContainer = p.tile,
@@ -197,6 +267,11 @@ fun paletteFromDynamic(s: ColorScheme, dark: Boolean): FairPalette = FairPalette
     scrim = (if (dark) DarkPalette else LightPalette).scrim,
     action = s.primary,
     onAction = s.onPrimary,
+    actionContainer = s.primaryContainer,
+    onActionContainer = s.onPrimaryContainer,
+    colourful = true,
+    note = (if (dark) DarkPalette else LightPalette).note,
+    noteContainer = (if (dark) DarkPalette else LightPalette).noteContainer,
 )
 
 /** Money colours nudged towards [source] (the dynamic primary), like MaterialColors.harmonize. */
@@ -237,3 +312,21 @@ internal fun Color.toHsl(): FloatArray {
     } * 60f
     return floatArrayOf(h, sat.coerceIn(0f, 1f), l)
 }
+
+// ── Hued avatars and category tiles (colourful accents) ─────────────────────────────────────
+// Solid tonal pairs derived from a stored hue, so any avatarColor / category colour works.
+// Ratios checked by TonalPairsTest: avatars ≥ 4.5:1 (text), category icons ≥ 3:1 (graphics).
+
+private val White = Color(0xFFFFFFFF)
+private val Black = Color(0xFF000000)
+private val DarkTileBase = Color(0xFF262423)
+
+/** Container + initial colour for an avatar of the given hue. */
+fun avatarColors(hue: Color, dark: Boolean): Pair<Color, Color> =
+    if (dark) lerp(DarkTileBase, hue, 0.35f) to lerp(hue, White, 0.70f)
+    else lerp(White, hue, 0.22f) to lerp(hue, Black, 0.60f)
+
+/** Tile + icon colour for a category of the given accent. */
+fun categoryTileColors(accent: Color, dark: Boolean): Pair<Color, Color> =
+    if (dark) lerp(DarkTileBase, accent, 0.24f) to lerp(accent, White, 0.35f)
+    else lerp(White, accent, 0.16f) to lerp(accent, Black, 0.50f)

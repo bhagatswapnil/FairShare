@@ -57,8 +57,8 @@ import java.math.RoundingMode
  * G4 / G5 — the bill-items section shared by Add / Edit Expense and Scan Bill review: "Bill items ·
  * n" with the total, the proportional option, then one card per item. An open card is the full
  * editor (name, remove, amount + discount, tax flag, = / % / × mode, who shares it); a closed card
- * is one line (index, name, discount mark, amount). Tap a closed card to open it, the index circle
- * to close it. New items open; items loaded from a scan or an existing expense start closed.
+ * is one line (index, name, discount mark, amount). Tapping the card opens / closes it (taps on
+ * its fields and controls go to them). New items open; items loaded from a scan or an existing expense start closed.
  * "Add item" (dashed) sits below.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -104,8 +104,12 @@ fun BillItemsSection(
         }
         items.forEachIndexed { index, item ->
             val open = item.id in openIds
+            val label = item.name.ifBlank { "item" }
+            // Tapping the card (anywhere that isn't a field or control) opens / closes it.
             FairCard(
                 Modifier.fillMaxWidth().animateContentSize(tween(Motion.EXPAND_MS, easing = Motion.decelerate)),
+                onClick = { openIds = if (open) openIds - item.id else openIds + item.id },
+                onClickLabel = if (open) "Done editing $label" else "Edit $label",
                 contentPadding = PaddingValues(12.dp)
             ) {
                 if (open) {
@@ -123,10 +127,9 @@ fun BillItemsSection(
                         onDiscountToggle = { onDiscountToggle(index) },
                         onAdjustmentToggle = { onAdjustmentToggle(index) },
                         onRemove = { openIds = openIds - item.id; onRemoveItem(index) },
-                        onCollapse = { openIds = openIds - item.id }
                     )
                 } else {
-                    BillItemSummary(index + 1, item, members, proportionalMode, currencySymbol) { openIds = openIds + item.id }
+                    BillItemSummary(index + 1, item, members, proportionalMode, currencySymbol)
                 }
             }
         }
@@ -182,7 +185,7 @@ private fun itemShareSummary(item: ItemFormState, members: List<Member>, proport
 
 /**
  * Closed item (G5 / H4): index, name with who shares it underneath, a discount mark, the amount
- * and a chevron. Tap to open the editor.
+ * and a chevron. The card's tap opens the editor.
  */
 @Composable
 private fun BillItemSummary(
@@ -191,14 +194,12 @@ private fun BillItemSummary(
     members: List<Member>,
     proportionalMode: Boolean,
     currencySymbol: String,
-    onOpen: () -> Unit,
 ) {
     val p = MaterialTheme.palette
     val unnamed = item.name.isBlank()
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable(onClickLabel = "Edit ${item.name.ifBlank { "item" }}", role = Role.Button, onClick = onOpen)
             .heightIn(min = 40.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -216,8 +217,8 @@ private fun BillItemSummary(
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (item.isDiscount) {
-            Text(MINUS_SIGN, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = p.onInk,
-                modifier = Modifier.clip(ShapeFull).background(p.ink).padding(horizontal = 10.dp, vertical = 6.dp)
+            Text(MINUS_SIGN, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.money.owe,
+                modifier = Modifier.clip(ShapeFull).background(MaterialTheme.money.oweContainer).padding(horizontal = 10.dp, vertical = 4.dp)
                     .clearAndSetSemantics { contentDescription = "Discount" })
         }
         Text(formatMoney(item.parsedAmount, currencySymbol), style = MaterialTheme.typography.titleSmall, maxLines = 1)
@@ -243,7 +244,6 @@ private fun BillItemEditor(
     onDiscountToggle: () -> Unit,
     onAdjustmentToggle: () -> Unit,
     onRemove: () -> Unit,
-    onCollapse: () -> Unit,
 ) {
     // Adjustment rows in proportional mode have no manual split — it's derived from the other items.
     val proportional = proportionalMode && item.isAdjustment
@@ -252,22 +252,24 @@ private fun BillItemEditor(
     val indent = Modifier.padding(start = 34.dp)
 
     Column(Modifier.semantics { stateDescription = "Editing" }, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        // Index (tap to close) · name · remove
+        // Index · name · remove
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(
-                Modifier.size(26.dp).clip(CircleShape).clickable(onClickLabel = "Done editing ${item.name.ifBlank { "item" }}",
-                    role = Role.Button, onClick = onCollapse)
-            ) { IndexCircle(number) }
+            IndexCircle(number)
             DenseField(
                 value = item.name, onValueChange = onNameChange, placeholder = "Item name",
                 contentDescription = "Item name", modifier = Modifier.weight(1f),
                 capitalize = true,
             )
+            // 30 dp red circle inside a 40 dp touch area.
             Box(
-                Modifier.size(40.dp).clip(CircleShape).background(m.oweContainer)
+                Modifier.size(40.dp).clip(CircleShape)
                     .clickable(onClickLabel = "Remove ${item.name.ifBlank { "item" }}", role = Role.Button, onClick = onRemove),
                 contentAlignment = Alignment.Center
-            ) { Icon(Lucide.X, contentDescription = "Remove ${item.name.ifBlank { "item" }}", tint = m.owe, modifier = Modifier.size(20.dp)) }
+            ) {
+                Box(Modifier.size(30.dp).clip(CircleShape).background(m.oweContainer), contentAlignment = Alignment.Center) {
+                    Icon(Lucide.Trash, contentDescription = "Remove ${item.name.ifBlank { "item" }}", tint = m.owe, modifier = Modifier.size(15.dp))
+                }
+            }
         }
 
         // Amount · discount (+/−)
@@ -283,20 +285,31 @@ private fun BillItemEditor(
                 contentDescription = "Amount",
                 modifier = Modifier.weight(1f)
             )
+            // Discount: a small +/− pill (24 dp in a 40 dp touch area), red "−" when on.
             val on = item.isDiscount
             Box(
                 Modifier
                     .heightIn(min = 40.dp)
                     .clip(ShapeFull)
-                    .background(if (on) p.action else Color.Transparent)
-                    .then(if (!on) Modifier.border(1.dp, p.chip, ShapeFull) else Modifier)
                     .toggleable(value = on, role = Role.Switch, onValueChange = { onDiscountToggle() })
-                    .semantics { contentDescription = "Discount" }
-                    .padding(horizontal = 12.dp),
+                    .semantics { contentDescription = "Discount" },
                 contentAlignment = Alignment.Center
             ) {
-                Text(if (on) MINUS_SIGN else "+/$MINUS_SIGN", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = if (on) p.onAction else p.ink, modifier = Modifier.clearAndSetSemantics { })
+                Box(
+                    Modifier
+                        .heightIn(min = 24.dp)
+                        .widthIn(min = 32.dp)
+                        .clip(ShapeFull)
+                        .background(if (on) m.oweContainer else Color.Transparent)
+                        .border(1.dp, if (on) m.owe else p.chip, ShapeFull)
+                        .padding(horizontal = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(if (on) MINUS_SIGN else "+/$MINUS_SIGN",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = if (on) FontWeight.Bold else FontWeight.SemiBold,
+                            fontSize = if (on) 12.sp else 11.sp, lineHeight = 14.sp),
+                        color = if (on) m.owe else p.ink, modifier = Modifier.clearAndSetSemantics { })
+                }
             }
         }
 
@@ -336,7 +349,7 @@ private fun BillItemEditor(
                 FlowRow(indent, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     members.forEach { member ->
                         FairChip(member.name, member.id in item.assignedMemberIds, { onToggleMember(member.id) },
-                            checkWhenSelected = true, multiSelect = true)
+                            multiSelect = true, outlineWhenSelected = true)
                     }
                 }
                 val count = item.assignedMemberIds.size
@@ -383,9 +396,12 @@ private fun BillItemEditor(
 private fun oneDecimal(v: Double) = BigDecimal.valueOf(v).setScale(1, RoundingMode.HALF_UP).toPlainString()
 private fun twoDecimals(v: Double) = BigDecimal.valueOf(v).setScale(2, RoundingMode.HALF_UP).toPlainString()
 
-/** Per-member weight boxes: name (11 sp) over the value (15/600), [columns] across. */
+/**
+ * Per-member value boxes: name (11 sp) over the value (15/600), [columns] across. Shared by bill
+ * items (% / ×) and the standard split (% / ₹). [kind] is spoken after the name ("percent").
+ */
 @Composable
-private fun WeightGrid(
+internal fun WeightGrid(
     members: List<Member>,
     weights: Map<String, String>,
     columns: Int,
@@ -393,6 +409,7 @@ private fun WeightGrid(
     prefix: String?,
     modifier: Modifier,
     onWeightChange: (String, String) -> Unit,
+    kind: String = if (suffix == "%") "percent" else "quantity",
 ) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         members.chunked(columns).forEach { row ->
@@ -407,7 +424,7 @@ private fun WeightGrid(
                         suffix = suffix,
                         textStyle = MaterialTheme.typography.titleSmall,
                         keyboardType = KeyboardType.Decimal,
-                        contentDescription = "${m.name} ${if (suffix == "%") "percent" else "quantity"}",
+                        contentDescription = "${m.name} $kind",
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -457,7 +474,7 @@ private fun DenseField(
                     .heightIn(min = 44.dp)
                     .clip(shape)
                     .background(p.field)
-                    .then(if (focused) Modifier.border(2.dp, p.ink, shape) else Modifier)
+                    .then(if (focused) Modifier.border(2.dp, p.action, shape) else Modifier)
                     .padding(horizontal = if (label != null) 10.dp else 14.dp, vertical = if (label != null) 6.dp else 10.dp),
                 verticalArrangement = Arrangement.Center
             ) {

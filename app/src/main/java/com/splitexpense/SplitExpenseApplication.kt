@@ -13,4 +13,10 @@ class SplitExpenseApplication : Application() {
     val apiKeyManager by lazy { ApiKeyManager(this) }
     val appSettingsManager by lazy { AppSettingsManager(this) }
     val backupManager by lazy { BackupManager(this, database) }
+
+    override fun onCreate() {
+        super.onCreate()
+        // Keep the system's per-app night mode in step with Settings › Theme (Android 12+).
+        appSettingsManager.applyNightMode()
+    }
 }

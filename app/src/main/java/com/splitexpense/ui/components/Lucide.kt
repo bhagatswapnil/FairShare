@@ -4,7 +4,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import com.splitexpense.R
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import com.splitexpense.data.db.entity.Category
+import com.splitexpense.util.color
 
 /**
  * Lucide icons (lucide.dev, ISC licence) bundled as vector drawables `res/drawable/lc_*.xml`:
@@ -13,6 +17,8 @@ import com.splitexpense.data.db.entity.Category
  */
 object Lucide {
     val ArrowLeft: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lc_arrow_left)
+    val Bed: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lc_bed)
+    val ShoppingBasket: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lc_shopping_basket)
     val ArrowUpRight: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lc_arrow_up_right)
     val Calendar: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lc_calendar)
     val Camera: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lc_camera)
@@ -69,7 +75,9 @@ object Lucide {
 val Category.lucideIcon: ImageVector
     @Composable get() = when (this) {
         Category.FOOD -> Lucide.Utensils
+        Category.GROCERIES -> Lucide.ShoppingBasket
         Category.TRAVEL -> Lucide.Plane
+        Category.STAY -> Lucide.Bed
         Category.UTILITIES -> Lucide.Lightbulb
         Category.ENTERTAINMENT -> Lucide.Clapperboard
         Category.SHOPPING -> Lucide.ShoppingCart
@@ -78,3 +86,11 @@ val Category.lucideIcon: ImageVector
         Category.BEVERAGES -> Lucide.Coffee
         Category.OTHER -> Lucide.Shapes
     }
+
+/** The category's icon on its tile, both tinted with the category colour (every accent, incl. Ink). */
+@Composable
+fun CategoryIconTile(category: Category, modifier: Modifier = Modifier, size: Dp = 40.dp) {
+    val p = com.splitexpense.ui.theme.LocalPalette.current
+    val (tile, icon) = com.splitexpense.ui.theme.categoryTileColors(category.color(), p.isDark)
+    IconTile(category.lucideIcon, modifier, size = size, container = tile, tint = icon)
+}

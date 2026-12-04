@@ -9,19 +9,24 @@ import com.splitexpense.data.model.formatMoney
 
 fun Category.displayName(): String = when (this) {
     Category.FOOD          -> "Food"
+    Category.GROCERIES     -> "Groceries"
     Category.TRAVEL        -> "Travel"
+    Category.STAY          -> "Stay"
     Category.UTILITIES     -> "Utilities"
     Category.ENTERTAINMENT -> "Entertainment"
     Category.SHOPPING      -> "Shopping"
     Category.HEALTH        -> "Health"
-    Category.DRINKS        -> "Drinks"
-    Category.BEVERAGES     -> "Beverages"
+    // Stored names stay DRINKS / BEVERAGES; only the labels say what each one is for.
+    Category.DRINKS        -> "Drinks & Bar"
+    Category.BEVERAGES     -> "Coffee & Juice"
     Category.OTHER         -> "Other"
 }
 
 fun Category.icon(): ImageVector = when (this) {
     Category.FOOD          -> Icons.Filled.Restaurant
+    Category.GROCERIES     -> Icons.Filled.LocalGroceryStore
     Category.TRAVEL        -> Icons.Filled.Flight
+    Category.STAY          -> Icons.Filled.Hotel
     Category.UTILITIES     -> Icons.Filled.Lightbulb
     Category.ENTERTAINMENT -> Icons.Filled.Movie
     Category.SHOPPING      -> Icons.Filled.ShoppingCart
@@ -33,7 +38,9 @@ fun Category.icon(): ImageVector = when (this) {
 
 fun Category.color(): Color = when (this) {
     Category.FOOD          -> Color(0xFFEF5350)
+    Category.GROCERIES     -> Color(0xFF8D6E63)
     Category.TRAVEL        -> Color(0xFF29B6F6)
+    Category.STAY          -> Color(0xFF5C6BC0)
     Category.UTILITIES     -> Color(0xFFFFCA28)
     Category.ENTERTAINMENT -> Color(0xFF66BB6A)
     Category.SHOPPING      -> Color(0xFF7E57C2)

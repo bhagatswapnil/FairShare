@@ -39,11 +39,15 @@ import java.util.Locale
  * Page 1: ink header band (wordmark, "Expense Report", timestamp), the group with its period, three
  * stat tiles, Member balances (Paid / Share / Balance, linked accounts with member sub-rows),
  * Payments to settle (owe rows, then settled rows) and Spending by category (legend + donut, the
- * same whole-percent rounding as the app). Category gets its own page when it doesn't fit.
+ * same whole-percent rounding as the app). Balances and payments continue on further pages (with
+ * the continuation header) when there are too many rows; category opens the expenses page when it
+ * doesn't fit.
  *
- * Page 2+: Expenses — Date · Expense ("Paid by X · Category") · Split summary · Amount, newest
- * first. Itemised expenses expand into a Bill items sub-table (item · assigned to · amount, ∝ for
- * proportional lines) ending in "Total from items". A final Total row closes the table.
+ * Page 2+: Expenses — Date · Expense ("Paid by X · Category") · Split type · Amount, newest
+ * first. The Split column has a headline ("Equal · ₹X each", "Percent", "Custom amounts",
+ * "Itemised · n items") over one rounded chip per member ("four ₹2,498.53" / "four 40%" / name
+ * only for Equal). Itemised expenses then get the Bill items tile (item · assigned to · amount,
+ * ∝ for proportional lines, "Total from items"). A final Total row closes the table.
  *
  * Archivo throughout (tabular figures); money via the app's locale-independent [formatMoney].
  */
@@ -116,27 +120,24 @@ class PdfExporter(private val context: Context) {
         // expense obligations, not the settlement-adjusted net balance.
         val memberShareMap = splits.groupBy { it.memberId }.mapValues { (_, s) -> s.sumOf { it.amount } }
 
-        val p1 = doc.startPage(PdfDocument.PageInfo.Builder(PW.toInt(), PH.toInt(), 1).create())
-        val y = drawSummaryPage(p1.canvas, group, members, expenses, balances, debts, settlements, memberShareMap, currencySymbol)
-        var nextPage = 2
+        // The summary can run onto more pages (many members / payments); it ends on [summary.page].
+        val summary = drawSummaryPages(doc, group, members, expenses, balances, debts, settlements, memberShareMap, currencySymbol)
         val catH = categorySectionHeight(expenses)
-        if (catH == 0f || y + catH <= BOTTOM) {
-            drawCategorySection(p1.canvas, y, expenses, currencySymbol)
-            pageFooter(p1.canvas, 1)
-            doc.finishPage(p1)
-        } else {
-            // Not enough room under the balances: spending by category gets its own page.
-            pageFooter(p1.canvas, 1)
-            doc.finishPage(p1)
-            val p2 = doc.startPage(PdfDocument.PageInfo.Builder(PW.toInt(), PH.toInt(), nextPage).create())
-            pageHeader(p2.canvas, group)
-            drawCategorySection(p2.canvas, 80f, expenses, currencySymbol)
-            pageFooter(p2.canvas, nextPage)
-            doc.finishPage(p2)
-            nextPage++
-        }
+        val categoryHere = catH == 0f || summary.y + catH <= BOTTOM
+        var y = summary.y
+        if (categoryHere) { drawCategorySection(summary.page.canvas, y, expenses, currencySymbol); y += catH + 14f }
 
-        drawExpensePages(doc, nextPage, group, expenses, splitsMap, memberMap, itemsMap, sharesByItem, currencySymbol)
+        // The expenses continue on the same page when the title, header and a first row fit;
+        // otherwise (and with category opening the page when it didn't fit above) on a new one.
+        if (expenses.isNotEmpty() && categoryHere && y + 160f <= BOTTOM) {
+            drawExpensePages(doc, summary.pageNum, group, expenses, splitsMap, memberMap, itemsMap, sharesByItem, currencySymbol,
+                openPage = summary.page, openY = y - 77f + 24f)
+        } else {
+            pageFooter(summary.page.canvas, summary.pageNum)
+            doc.finishPage(summary.page)
+            drawExpensePages(doc, summary.pageNum + 1, group, expenses, splitsMap, memberMap, itemsMap, sharesByItem, currencySymbol,
+                categoryFirst = !categoryHere)
+        }
 
         val fileName = "FairShare_${group.name.replace(Regex("[^A-Za-z0-9]"), "_")}.pdf"
         val file = File(context.cacheDir, fileName)
@@ -149,8 +150,11 @@ class PdfExporter(private val context: Context) {
 
     // ── Page 1: summary ──────────────────────────────────────────────────────────────────────
 
-    private fun drawSummaryPage(
-        c: Canvas,
+    /** Where the summary ended: the still-open page, its number, and the next free y. */
+    private class SummaryEnd(val page: PdfDocument.Page, val pageNum: Int, val y: Float)
+
+    private fun drawSummaryPages(
+        doc: PdfDocument,
         group: Group,
         members: List<Member>,
         expenses: List<Expense>,
@@ -159,7 +163,22 @@ class PdfExporter(private val context: Context) {
         settlements: List<Settlement>,
         memberShares: Map<String, Double>,
         currencySymbol: String
-    ): Float {
+    ): SummaryEnd {
+        var pageNum = 1
+        var page = doc.startPage(PdfDocument.PageInfo.Builder(PW.toInt(), PH.toInt(), pageNum).create())
+        var c = page.canvas
+        /** Starts a continuation page when [h] more points won't fit above the footer; returns the y to draw at. */
+        fun room(y: Float, h: Float): Float {
+            if (y + h <= BOTTOM) return y
+            pageFooter(c, pageNum)
+            doc.finishPage(page)
+            pageNum++
+            page = doc.startPage(PdfDocument.PageInfo.Builder(PW.toInt(), PH.toInt(), pageNum).create())
+            c = page.canvas
+            pageHeader(c, group)
+            return 80f
+        }
+
         // Ink header band: "Fair" + "Share" (accent), "Expense Report", timestamp.
         c.drawRect(0f, 0f, PW, 67f, fill(INK))
         val x = drawRun(c, "Fair", M, 31f, txt(WHITE, 15f, 800))
@@ -194,18 +213,25 @@ class PdfExporter(private val context: Context) {
         y += 87f
 
         // ── Member balances ──
-        sectionTitle(c, y, "Member balances"); y += 27f
         val colPaid = M + 285f
         val colShare = M + 404f
         val colBal = PW - M
-        c.drawText("Member", M, y, txt(INK2, 9.5f, 600))
-        c.drawText("Paid", colPaid, y, txt(INK2, 9.5f, 600, right = true))
-        c.drawText("Share", colShare, y, txt(INK2, 9.5f, 600, right = true))
-        c.drawText("Balance", colBal, y, txt(INK2, 9.5f, 600, right = true))
-        y += 10f; line(c, y, 1f, INK); y += 18f
+        fun balanceHeader(top: Float): Float {
+            var hy = top
+            c.drawText("Member", M, hy, txt(INK2, 9.5f, 600))
+            c.drawText("Paid", colPaid, hy, txt(INK2, 9.5f, 600, right = true))
+            c.drawText("Share", colShare, hy, txt(INK2, 9.5f, 600, right = true))
+            c.drawText("Balance", colBal, hy, txt(INK2, 9.5f, 600, right = true))
+            hy += 10f; line(c, hy, 1f, INK); return hy + 18f
+        }
+        y = room(y, 27f + 28f + 26f)
+        sectionTitle(c, y, "Member balances"); y += 27f
+        y = balanceHeader(y)
 
         val memberNameById = members.associate { it.id to it.name }
         for (bal in balances) {
+            val rowH = 26f + if (bal.memberIds.size > 1) bal.memberIds.size * 16f else 0f
+            if (y - 12f + rowH > BOTTOM) { y = room(y, BOTTOM); y = balanceHeader(y) }
             // A linked-account row covers several members — sum over all of them.
             val paid = expenses.filter { it.paidById in bal.memberIds }.sumOf { it.amount }
             val share = bal.memberIds.sumOf { memberShares[it] ?: 0.0 }
@@ -234,10 +260,12 @@ class PdfExporter(private val context: Context) {
 
         // ── Payments to settle ──
         if (debts.isNotEmpty() || settlements.isNotEmpty()) {
+            y = room(y, 12f + 26f)
             sectionTitle(c, y, "Payments to settle"); y += 12f
             // Linked accounts read as plural: "Rahul & Neha owe Priya".
             val pluralIds = balances.filter { it.memberIds.size > 1 }.map { it.memberId }.toSet()
             for (debt in debts) {
+                y = room(y, 26f)
                 c.drawRoundRect(RectF(M, y, PW - M, y + 26f), 6f, 6f, fill(OWE_BG))
                 val by = y + 17f
                 var rx = drawRun(c, debt.fromName, M + 10f, by, txt(INK, 10f, 700))
@@ -247,6 +275,7 @@ class PdfExporter(private val context: Context) {
                 y += 31f
             }
             for (s in settlements) {
+                y = room(y, 26f)
                 c.drawRoundRect(RectF(M, y, PW - M, y + 26f), 6f, 6f, fill(OWED_BG))
                 val by = y + 17f
                 var rx = drawRun(c, s.fromName, M + 10f, by, txt(INK, 10f, 700))
@@ -258,7 +287,7 @@ class PdfExporter(private val context: Context) {
             }
             y += 14f
         }
-        return y
+        return SummaryEnd(page, pageNum, y)
     }
 
     private fun categoryTotals(expenses: List<Expense>) = expenses.groupBy { it.category }
@@ -312,42 +341,147 @@ class PdfExporter(private val context: Context) {
 
     private val colDate get() = M
     private val colExp get() = M + 56f
-    private val colSplit get() = M + 291f
+    private val colSplit get() = M + 236f
     private val colAmt get() = PW - M
 
-    /** Split column text: "Equal · 5 people · ₹900.00 each", "Itemised · 7 lines", percentages or amounts. */
-    private fun splitSummary(
-        expense: Expense,
-        splits: List<ExpenseSplit>,
-        items: List<ExpenseItem>,
-        memberMap: Map<String, Member>,
-        currencySymbol: String
-    ): String {
-        if (items.isNotEmpty() || expense.isItemised) return "Itemised · ${items.size} ${if (items.size == 1) "line" else "lines"}"
-        val n = splits.size
-        val people = "$n ${if (n == 1) "person" else "people"}"
-        fun name(id: String) = memberMap[id]?.name ?: "?"
-        return when (expense.splitType) {
-            SplitType.EQUAL -> if (n > 0) "Equal · $people · ${money(expense.amount / n, currencySymbol)} each" else "Equal"
-            SplitType.PERCENTAGE -> "Percent · " + splits.sortedBy { name(it.memberId) }.joinToString(" · ") {
-                "${name(it.memberId)} ${formatPercent(if (expense.amount > 0.01) it.amount / expense.amount * 100 else 0.0)}"
-            }
-            SplitType.AMOUNT -> "Custom · " + splits.sortedBy { name(it.memberId) }.joinToString(" · ") {
-                "${name(it.memberId)} ${money(it.amount, currencySymbol)}"
-            }
+    /** Split column headline: "Equal · ₹1,250.00 each", "Percent", "Custom amounts", "Itemised · 15 items". */
+    private fun splitHeadline(expense: Expense, items: List<ExpenseItem>, people: Int, currencySymbol: String): String = when {
+        items.isNotEmpty() || expense.isItemised -> "Itemised · ${items.size} ${if (items.size == 1) "item" else "items"}"
+        expense.splitType == SplitType.EQUAL ->
+            if (people > 0) "Equal · ${money(expense.amount / people, currencySymbol)} each" else "Equal"
+        expense.splitType == SplitType.PERCENTAGE -> "Percent"
+        else -> "Custom amounts"
+    }
+
+    /** A member's chip in the Split column: name (ink2) + figure (ink, semibold); figure may be blank. */
+    private class ShareChip(val name: String, val figure: String)
+
+    private val chipH = 14f
+    private val chipGap = 4f
+    private val chipPad = 5f
+    private fun chipNamePaint() = txt(INK2, 7.5f)
+    private fun chipFigPaint() = txt(INK, 7.5f, 600)
+    private fun chipWidth(ch: ShareChip): Float =
+        chipPad * 2 + chipNamePaint().measureText(ch.name) +
+            if (ch.figure.isEmpty()) 0f else 3f + chipFigPaint().measureText(ch.figure)
+
+    /** Lays chips out left to right, wrapping at [maxW]; returns each chip's (x offset, row). */
+    private fun layoutChips(chips: List<ShareChip>, maxW: Float): List<Pair<Float, Int>> {
+        var x = 0f; var row = 0
+        return chips.map { ch ->
+            val w = minOf(chipWidth(ch), maxW)
+            if (x > 0f && x + w > maxW) { x = 0f; row++ }
+            (x to row).also { x += w + chipGap }
         }
     }
 
-    /** One expense: its main rows, plus the bill-items table when itemised. Measured before drawing. */
-    private inner class ExpenseBlock(
-        val expense: Expense,
-        val payer: String,
-        val splitLines: List<String>,
-        val items: List<Triple<String, List<String>, String>>,   // name (+∝), wrapped "assigned to", amount
-    ) {
-        val mainH = 22f + maxOf(15f, (splitLines.size - 1) * 13f + 15f) + 12f
-        val itemsH = if (items.isEmpty()) 0f else 10f + 24f + items.sumOf { (it.second.size * 13f + 8f).toDouble() }.toFloat() + 30f + 8f
-        val height = mainH + itemsH + 6f
+    /**
+     * One expense in the redesign layout: date, name with "Paid by X · Category" under it, the
+     * Split column (headline + one chip per member: "four ₹2,498.53"; names only for Equal, whose
+     * headline already says "₹X each"; "four 40%" for Percent), amount; itemised expenses then get
+     * the Bill items tile. Returns the height; draws only when [c] is non-null, so the same code
+     * measures and draws.
+     */
+    private fun expenseBlock(
+        c: Canvas?,
+        top: Float,
+        e: Expense,
+        payer: String,
+        splits: List<ExpenseSplit>,
+        items: List<ExpenseItem>,
+        sharesByItem: Map<String, List<ExpenseItemShare>>,
+        memberMap: Map<String, Member>,
+        currencySymbol: String,
+    ): Float {
+        val base = top + 22f
+        val textW = colSplit - colExp - 12f
+        val splitW = colAmt - 74f - colSplit
+
+        // Each member's share (summed splits), alphabetical.
+        val rows = splits.groupBy { it.memberId }
+            .map { (id, r) -> (memberMap[id]?.name ?: "—") to r.sumOf { it.amount } }
+            .filter { kotlin.math.abs(it.second) >= 0.005 }
+            .sortedBy { it.first.lowercase() }
+        val itemised = items.isNotEmpty() || e.isItemised
+        val chips = rows.map { (name, amt) ->
+            ShareChip(name, when {
+                itemised -> money(amt, currencySymbol)
+                e.splitType == SplitType.EQUAL -> ""
+                e.splitType == SplitType.PERCENTAGE -> formatPercent(Math.round((if (e.amount > 0.01) amt / e.amount * 100 else 0.0) * 10) / 10.0)
+                else -> money(amt, currencySymbol)
+            })
+        }
+        val placed = layoutChips(chips, splitW)
+        val chipRows = (placed.maxOfOrNull { it.second } ?: -1) + 1
+        val chipsTop = base + 7f
+
+        // Long names wrap to a second line (then "…") rather than being cut short.
+        val namePaint = txt(INK, 9.5f, 600)
+        val nameLines = wrap(e.description, namePaint, textW).let { l ->
+            if (l.size <= 2) l else listOf(l[0], fit(l.drop(1).joinToString(" "), namePaint, textW))
+        }
+        val subY = base + 15f + (nameLines.size - 1) * 13f
+        if (c != null) {
+            c.drawText(dayFmt.format(Date(e.date)), colDate, base, txt(INK2, 9.5f))
+            nameLines.forEachIndexed { i, l -> c.drawText(l, colExp, base + i * 13f, namePaint) }
+            val subPaint = txt(INK2, 9.5f)
+            c.drawText(fit("Paid by $payer · ${e.category.displayName()}", subPaint, textW), colExp, subY, subPaint)
+            c.drawText(fit(splitHeadline(e, items, rows.size, currencySymbol), txt(INK2, 9.5f), splitW), colSplit, base, txt(INK2, 9.5f))
+            c.drawText(money(e.amount, currencySymbol), colAmt, base, txt(INK, 9.5f, 700, right = true))
+            chips.forEachIndexed { i, ch ->
+                val (dx, row) = placed[i]
+                val x = colSplit + dx
+                val y0 = chipsTop + row * (chipH + chipGap)
+                val w = minOf(chipWidth(ch), splitW)
+                c.drawRoundRect(RectF(x, y0, x + w, y0 + chipH), chipH / 2, chipH / 2, fill(TILE))
+                val ty = y0 + 10f
+                val np = chipNamePaint()
+                val figW = if (ch.figure.isEmpty()) 0f else 3f + chipFigPaint().measureText(ch.figure)
+                val nx = drawRun(c, fit(ch.name, np, w - chipPad * 2 - figW), x + chipPad, ty, np)
+                if (ch.figure.isNotEmpty()) c.drawText(ch.figure, nx + 3f, ty, chipFigPaint())
+            }
+        }
+        // Main row ends below the "Paid by" line or the last chip row, whichever is lower.
+        val chipsBottom = if (chipRows == 0) base else chipsTop + chipRows * (chipH + chipGap) - chipGap
+        var y = maxOf(subY, chipsBottom) + 14f
+
+        // Bill items (redesign table): a tile with item · assigned to (wrapped, ∝ for proportional
+        // lines) · amount, ending in "Total from items".
+        if (items.isNotEmpty()) {
+            val x0 = colExp
+            val assignX = x0 + 159f
+            val assignW = colAmt - 10f - 70f - assignX
+            val assignPaint = txt(INK2, 9f)
+            val rowsData = items.map { item ->
+                val who = itemShareLabel(item.splitMode, sharesByItem[item.id].orEmpty(), memberMap.size) { id -> memberMap[id]?.name }
+                val proportional = item.isAdjustment && item.splitMode == ItemSplitMode.PERCENTAGE.name
+                Triple(item.name + if (proportional) " ∝" else "", wrap(who, assignPaint, assignW), item.amount)
+            }
+            val tileTop = y - 4f
+            val tileH = 24f + rowsData.sumOf { (it.second.size * 13f + 8f).toDouble() }.toFloat() + 30f
+            if (c != null) {
+                c.drawRoundRect(RectF(x0, tileTop, colAmt, tileTop + tileH), 8f, 8f, fill(TILE))
+                var iy = tileTop + 17f
+                c.drawText("Bill items", x0 + 10f, iy, txt(INK2, 8f, 600))
+                c.drawText("Assigned to", assignX, iy, txt(INK2, 8f, 600))
+                c.drawText("Amount", colAmt - 10f, iy, txt(INK2, 8f, 600, right = true))
+                iy += 6f
+                c.drawLine(x0 + 10f, iy, colAmt - 10f, iy, stroke(LINE, 0.75f))
+                iy += 15f
+                for ((name, who, amount) in rowsData) {
+                    c.drawText(fit(name, txt(INK, 9f), assignX - x0 - 20f), x0 + 10f, iy, txt(INK, 9f))
+                    who.forEachIndexed { i, l -> c.drawText(l, assignX, iy + i * 13f, assignPaint) }
+                    c.drawText(money(amount, currencySymbol), colAmt - 10f, iy, txt(INK, 9f, right = true))
+                    iy += who.size * 13f + 8f
+                }
+                c.drawLine(x0 + 10f, iy - 6f, colAmt - 10f, iy - 6f, stroke(LINE, 0.75f))
+                iy += 9f
+                c.drawText("Total from items", x0 + 10f, iy, txt(INK, 9f, 700))
+                c.drawText(money(e.amount, currencySymbol), colAmt - 10f, iy, txt(INK, 9f, 700, right = true))
+            }
+            y = tileTop + tileH + 14f
+        }
+        return y - 6f - top
     }
 
     private fun drawExpensePages(
@@ -359,33 +493,19 @@ class PdfExporter(private val context: Context) {
         memberMap: Map<String, Member>,
         itemsMap: Map<String, List<ExpenseItem>>,
         sharesByItem: Map<String, List<ExpenseItemShare>>,
-        currencySymbol: String
+        currencySymbol: String,
+        categoryFirst: Boolean = false,
+        openPage: PdfDocument.Page? = null,
+        openY: Float = 0f,
     ) {
-        if (expenses.isEmpty()) return
-        val sorted = expenses.sortedByDescending { it.date }
-        val splitPaint = txt(INK2, 9.5f)
-        val assignPaint = txt(INK, 9f)
-        val subTableX = colExp
-        val assignX = subTableX + 159f
-        val assignW = colAmt - 10f - 70f - assignX
-
-        val blocks = sorted.map { e ->
-            val items = itemsMap[e.id].orEmpty()
-            val itemRows = items.map { item ->
-                val who = itemShareLabel(item.splitMode, sharesByItem[item.id].orEmpty(), memberMap.size) { id -> memberMap[id]?.name }
-                val proportional = item.isAdjustment && item.splitMode == ItemSplitMode.PERCENTAGE.name
-                Triple(item.name + if (proportional) " ∝" else "", wrap(who, assignPaint, assignW), money(item.amount, currencySymbol))
-            }
-            ExpenseBlock(
-                expense = e,
-                payer = memberMap[e.paidById]?.name ?: "—",
-                splitLines = wrap(splitSummary(e, splitsMap[e.id].orEmpty(), items, memberMap, currencySymbol), splitPaint, colAmt - 80f - colSplit),
-                items = itemRows,
-            )
+        if (expenses.isEmpty()) {
+            openPage?.let { pageFooter(it.canvas, firstPage); doc.finishPage(it) }
+            return
         }
+        val sorted = expenses.sortedByDescending { it.date }
 
         var pageNum = firstPage
-        var page = doc.startPage(PdfDocument.PageInfo.Builder(PW.toInt(), PH.toInt(), pageNum).create())
+        var page = openPage ?: doc.startPage(PdfDocument.PageInfo.Builder(PW.toInt(), PH.toInt(), pageNum).create())
         var c = page.canvas
 
         fun columnHeader(y: Float): Float {
@@ -397,15 +517,27 @@ class PdfExporter(private val context: Context) {
             return y + 9f
         }
 
-        // First expenses page: "Expenses" title with count · total.
-        pageHeader(c, group)
-        c.drawText("Expenses", M, 77f, txt(INK, 17f, 800))
+        // First expenses page: (spending by category, when it didn't fit on page 1) then the
+        // "Expenses" title with count · total.
+        // [openPage]: continuing the summary page, which already has its header; [openY] shifts
+        // the title down to where the summary ended.
+        if (openPage == null) pageHeader(c, group)
+        var shift = if (openPage != null) openY else 0f
+        if (categoryFirst) {
+            drawCategorySection(c, 80f, expenses, currencySymbol)
+            shift = categorySectionHeight(expenses) + 14f
+        }
+        c.drawText("Expenses", M, 77f + shift, txt(INK, 17f, 800))
         c.drawText("${sorted.size} ${if (sorted.size == 1) "expense" else "expenses"} · ${money(sorted.sumOf { it.amount }, currencySymbol)}",
-            PW - M, 77f, txt(INK2, 9.5f, right = true))
-        var y = columnHeader(109f)
+            PW - M, 77f + shift, txt(INK2, 9.5f, right = true))
+        var y = columnHeader(109f + shift)
 
-        for (b in blocks) {
-            if (y + b.height > BOTTOM) {
+        for (e in sorted) {
+            val payer = memberMap[e.paidById]?.name ?: "—"
+            val splits = splitsMap[e.id].orEmpty()
+            val items = itemsMap[e.id].orEmpty()
+            val h = expenseBlock(null, 0f, e, payer, splits, items, sharesByItem, memberMap, currencySymbol)
+            if (y + h + 8f > BOTTOM) {
                 pageFooter(c, pageNum)
                 doc.finishPage(page)
                 pageNum++
@@ -414,40 +546,7 @@ class PdfExporter(private val context: Context) {
                 pageHeader(c, group)
                 y = columnHeader(72f)
             }
-            val e = b.expense
-            val base = y + 22f
-            c.drawText(dayFmt.format(Date(e.date)), colDate, base, txt(INK2, 9.5f))
-            val namePaint = txt(INK, 9.5f, 600)
-            c.drawText(fit(e.description, namePaint, colSplit - colExp - 12f), colExp, base, namePaint)
-            val subPaint = txt(INK2, 9.5f)
-            c.drawText(fit("Paid by ${b.payer} · ${e.category.displayName()}", subPaint, colSplit - colExp - 12f), colExp, base + 15f, subPaint)
-            b.splitLines.forEachIndexed { i, l -> c.drawText(l, colSplit, base + i * 13f, splitPaint) }
-            c.drawText(money(e.amount, currencySymbol), colAmt, base, txt(INK, 9.5f, 700, right = true))
-            y += b.mainH
-
-            if (b.items.isNotEmpty()) {
-                val top = y
-                c.drawRoundRect(RectF(subTableX, top, colAmt, top + b.itemsH - 8f), 8f, 8f, fill(TILE))
-                var iy = top + 17f
-                c.drawText("Bill items", subTableX + 10f, iy, txt(INK2, 8f, 600))
-                c.drawText("Assigned to", assignX, iy, txt(INK2, 8f, 600))
-                c.drawText("Amount", colAmt - 10f, iy, txt(INK2, 8f, 600, right = true))
-                iy += 6f
-                c.drawLine(subTableX + 10f, iy, colAmt - 10f, iy, stroke(LINE, 0.75f))
-                iy += 15f
-                for ((name, who, amount) in b.items) {
-                    c.drawText(fit(name, txt(INK, 9f), assignX - subTableX - 20f), subTableX + 10f, iy, txt(INK, 9f))
-                    who.forEachIndexed { i, l -> c.drawText(l, assignX, iy + i * 13f, txt(INK2, 9f)) }
-                    c.drawText(amount, colAmt - 10f, iy, txt(INK, 9f, right = true))
-                    iy += who.size * 13f + 8f
-                }
-                c.drawLine(subTableX + 10f, iy - 6f, colAmt - 10f, iy - 6f, stroke(LINE, 0.75f))
-                iy += 9f
-                c.drawText("Total from items", subTableX + 10f, iy, txt(INK, 9f, 700))
-                c.drawText(money(b.expense.amount, currencySymbol), colAmt - 10f, iy, txt(INK, 9f, 700, right = true))
-                y += b.itemsH
-            }
-            y += 6f
+            y += expenseBlock(c, y, e, payer, splits, items, sharesByItem, memberMap, currencySymbol) + 8f
             line(c, y, 0.75f, LINE)
         }
 

@@ -214,7 +214,7 @@ private fun CapturePhase(
             Text("AI will extract items automatically. Requires internet connection.",
                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, lineHeight = 22.sp), color = p.ink2)
             TextButton(onClick = onChangeKey, contentPadding = PaddingValues(0.dp)) {
-                Text("Gemini key saved · Change", style = MaterialTheme.typography.bodySmall, color = p.ink2)
+                Text("Gemini key saved · Change", style = MaterialTheme.typography.bodySmall, color = p.action)
             }
             if (error != null) FairBanner(error, PillTone.Owe, Lucide.TriangleAlert)
         }

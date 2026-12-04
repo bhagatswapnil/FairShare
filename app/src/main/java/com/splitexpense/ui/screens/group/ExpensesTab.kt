@@ -1,6 +1,9 @@
 package com.splitexpense.ui.screens.group
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.ui.draw.rotate
+import androidx.compose.foundation.clickable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -8,6 +11,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -58,7 +62,7 @@ import kotlin.math.abs
  * C1 / C2 / C4 — the Expenses tab. [header] (large title, subtitle, stat tiles) is the first item,
  * so it scrolls away and the top bar collapses to the small title. Then the balance card with
  * per-debt Settle buttons, the category filter, and one card per day of two-line expense rows:
- * tap expands the split / bill items, long-press opens Edit / Delete, swipe left deletes (with
+ * tap expands the split / bill items (no buttons), long-press opens Edit / Delete, swipe left deletes (with
  * the usual confirmation).
  */
 @Composable
@@ -79,7 +83,10 @@ internal fun ExpensesTab(
     onSettle: (DebtTransaction) -> Unit,
     onOpenBalances: () -> Unit,
     onDelete: (Expense) -> Unit,
-    onEdit: (Expense) -> Unit
+    onEdit: (Expense) -> Unit,
+    /** "Paid by" filter (hoisted so Balances can jump here with it set); null = anyone. */
+    payerFilterId: String? = null,
+    onPayerFilterChange: (String?) -> Unit = {},
 ) {
     val memberMap = remember(members) { members.associateBy { it.id } }
     val dayFmt = remember { SimpleDateFormat("EEE, d MMM yyyy", Locale.getDefault()) }
@@ -88,7 +95,15 @@ internal fun ExpensesTab(
     var filterName by rememberSaveable { mutableStateOf<String?>(null) }
     val presentCategories = remember(expenses) { Category.entries.filter { c -> expenses.any { it.category == c } } }
     val filter = presentCategories.find { it.name == filterName }
-    val shown = if (filter == null) expenses else expenses.filter { it.category == filter }
+    // Members who paid at least one expense, A–Z, with how many — the "Paid by" menu.
+    val payers = remember(expenses, members) {
+        val counts = expenses.groupingBy { it.paidById }.eachCount()
+        members.filter { (counts[it.id] ?: 0) > 0 }.sortedBy { it.name.lowercase() }.map { it to (counts[it.id] ?: 0) }
+    }
+    val payer = payerFilterId?.let { memberMap[it] }   // a deleted member just drops the filter
+    val shown = expenses
+        .let { list -> if (filter == null) list else list.filter { it.category == filter } }
+        .let { list -> if (payer == null) list else list.filter { it.paidById == payer.id } }
     val grouped = remember(shown) {
         shown.sortedByDescending { it.date }.groupBy { dayKey(it.date) }.values.toList()
     }
@@ -113,8 +128,31 @@ internal fun ExpensesTab(
             BalanceCard(myBalance, debts, pluralIds, pendingAmt, currencySymbol, onSettle, onOpenBalances,
                 Modifier.padding(top = 12.dp))
         }
-        if (presentCategories.size >= 2) {
-            item(key = "filters") { CategoryFilterRow(presentCategories, filter) { filterName = it?.name } }
+        if (presentCategories.size >= 2 || payers.size >= 2 || payer != null) {
+            item(key = "filters") {
+                Column {
+                    FilterRow(
+                        categories = if (presentCategories.size >= 2) presentCategories else emptyList(),
+                        selected = filter,
+                        onSelect = { filterName = it?.name },
+                        payers = payers,
+                        payer = payer,
+                        meId = meId,
+                        onPayerChange = onPayerFilterChange,
+                    )
+                    if (payer != null && shown.isNotEmpty()) {
+                        val who = if (payer.id == meId) "You" else payer.name
+                        Text(
+                            "$who paid ${shown.size} ${if (shown.size == 1) "expense" else "expenses"} · " +
+                                formatMoney(shown.sumOf { it.amount }, currencySymbol) +
+                                (filter?.let { " in ${it.displayName()}" } ?: ""),
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.palette.ink2,
+                            modifier = Modifier.padding(start = 4.dp, top = 10.dp)
+                        )
+                    }
+                }
+            }
         }
         grouped.forEach { dayExpenses ->
             val first = dayExpenses.first()
@@ -152,11 +190,23 @@ internal fun ExpensesTab(
         }
         if (grouped.isEmpty()) {
             item(key = "no_match") {
+                val who = payer?.let { if (it.id == meId) "you" else it.name }
                 FairEmptyState(
                     icon = filter?.lucideIcon ?: Lucide.Receipt,
-                    title = "Nothing in this category",
-                    body = "No expenses are filed under ${filter?.displayName() ?: "it"}.",
-                    action = { PillButton("Show all", { filterName = null }, style = PillStyle.Outlined, size = PillSize.Medium) }
+                    title = when {
+                        who != null && filter != null -> "Nothing here"
+                        who != null -> "Nothing paid by $who"
+                        else -> "Nothing in this category"
+                    },
+                    body = when {
+                        who != null && filter != null -> "${who.replaceFirstChar { it.uppercase() }} didn't pay for anything under ${filter.displayName()}."
+                        who != null -> "${who.replaceFirstChar { it.uppercase() }} hasn't paid for any expense yet."
+                        else -> "No expenses are filed under ${filter?.displayName() ?: "it"}."
+                    },
+                    action = {
+                        PillButton("Show all", { filterName = null; onPayerFilterChange(null) },
+                            style = PillStyle.Outlined, size = PillSize.Medium)
+                    }
                 )
             }
         }
@@ -185,24 +235,111 @@ private fun EmptyExpenses() {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+/**
+ * One scrolling row: the "Paid by" chip (opens a menu of members who paid, with counts; filled
+ * with the name when set) then, when there are 2+ categories, All + category chips.
+ */
 @Composable
-private fun CategoryFilterRow(categories: List<Category>, selected: Category?, onSelect: (Category?) -> Unit) {
+private fun FilterRow(
+    categories: List<Category>,
+    selected: Category?,
+    onSelect: (Category?) -> Unit,
+    payers: List<Pair<Member, Int>>,
+    payer: Member?,
+    meId: String?,
+    onPayerChange: (String?) -> Unit,
+) {
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        FairChip("All", selected == null, { onSelect(null) })
-        categories.forEach { c -> CategoryChip(c, selected == c, { onSelect(if (selected == c) null else c) }) }
+        if (payers.isNotEmpty() || payer != null) PayerChip(payers, payer, meId, onPayerChange)
+        if (categories.isNotEmpty()) {
+            FairChip("All", selected == null, { onSelect(null) })
+            categories.forEach { c -> CategoryChip(c, selected == c, { onSelect(if (selected == c) null else c) }) }
+        }
+    }
+}
+
+/** "Paid by ⌄" (outlined) / "Paid by Asha ✕" (filled, ✕ clears) chip with its member menu. */
+@Composable
+private fun PayerChip(payers: List<Pair<Member, Int>>, payer: Member?, meId: String?, onChange: (String?) -> Unit) {
+    val p = MaterialTheme.palette
+    var open by remember { mutableStateOf(false) }
+    val on = payer != null
+    val label = payer?.let { "Paid by ${if (it.id == meId) "you" else it.name}" } ?: "Paid by"
+    Box {
+        Box(
+            Modifier
+                .heightIn(min = MinTouchTarget)
+                .clip(ShapeFull)
+                .clickable(role = Role.DropdownList, onClickLabel = "Choose who paid") { open = true }
+                .semantics { stateDescription = if (on) label else "Anyone" },
+            contentAlignment = Alignment.Center
+        ) {
+            Row(
+                Modifier
+                    .heightIn(min = 36.dp)
+                    .clip(ShapeFull)
+                    .background(if (on) p.action else androidx.compose.ui.graphics.Color.Transparent)
+                    .then(if (!on) Modifier.border(1.dp, p.chip, ShapeFull) else Modifier)
+                    .padding(start = 12.dp, end = if (on) 6.dp else 10.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val fg = if (on) p.onAction else p.ink
+                Icon(Lucide.User, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
+                Text(label, style = MaterialTheme.typography.labelMedium.copy(fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal),
+                    color = fg, maxLines = 1)
+                if (on) {
+                    // ✕ clears straight from the chip (its own 32 dp target inside the chip).
+                    Box(
+                        Modifier.size(24.dp).clip(ShapeFull)
+                            .clickable(role = Role.Button, onClickLabel = "Clear paid by filter") { onChange(null) },
+                        contentAlignment = Alignment.Center
+                    ) { Icon(Lucide.X, contentDescription = "Clear paid by filter", tint = fg, modifier = Modifier.size(14.dp)) }
+                } else {
+                    Icon(Lucide.ChevronDown, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+        FairDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(
+                text = { Text("Anyone", style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp), color = p.ink) },
+                leadingIcon = { Icon(Lucide.Users, contentDescription = null, tint = p.ink, modifier = Modifier.size(22.dp)) },
+                trailingIcon = if (payer == null) ({ Icon(Lucide.Check, contentDescription = "Selected", tint = p.action) }) else null,
+                onClick = { open = false; onChange(null) },
+                modifier = Modifier.heightIn(min = 48.dp)
+            )
+            payers.forEach { (m, count) ->
+                DropdownMenuItem(
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(m.name + if (m.id == meId) " (you)" else "", style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+                                color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                            Text("  ·  $count", style = MaterialTheme.typography.bodyMedium, color = p.ink2)
+                        }
+                    },
+                    leadingIcon = { Avatar(m.name, size = 28.dp, isYou = m.id == meId) },
+                    trailingIcon = if (payer?.id == m.id) ({ Icon(Lucide.Check, contentDescription = "Selected", tint = p.action) }) else null,
+                    onClick = { open = false; onChange(m.id) },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
+            }
+        }
     }
 }
 
 // ── Balance card ───────────────────────────────────────────────────────────────────────────────
 
 /**
- * "Your balance · you're owed / you owe" with the figure (32/800) on owedBg / oweBg, and up to three
- * of your payments, each with an ink Settle pill that opens the payment sheet pre-filled. Without a
- * name: "Group balance · ₹X to settle", the suggested payments and a tip to set the name.
+ * Compact, collapsible balance card on owedBg / oweBg / pendingBg: one row with "Your balance ·
+ * you're owed" over the amount (22/800) and an "n payments ⌄" toggle. Expanded, it lists up to
+ * three of your payments, each with an ink Settle pill that opens the payment sheet pre-filled
+ * ("+N more · see Balances" beyond that), plus any note. Without a name: "Group balance · to
+ * settle" with the pending total, the suggested payments and a tip to set the name. Always starts
+ * collapsed (plain `remember`) so small screens keep room for the expenses.
  */
 @Composable
 private fun BalanceCard(
@@ -220,11 +357,13 @@ private fun BalanceCard(
     val meIds = myBalance?.memberIds?.toSet().orEmpty()
     val myCents = myBalance?.netBalance?.toCents()
     val pendingCents = pendingAmt.toCents()
+    // Not saveable on purpose: the card is collapsed every time the group is opened.
+    var expanded by remember { mutableStateOf(false) }
 
     // (label, amount, tone colour, container)
     data class Look(val label: String, val amount: Double?, val tone: androidx.compose.ui.graphics.Color, val bg: androidx.compose.ui.graphics.Color)
     val look = when {
-        myCents == null && pendingCents > 0 -> Look("Group balance · ${formatMoney(pendingAmt, currencySymbol)} to settle", null, m.pending, m.pendingContainer)
+        myCents == null && pendingCents > 0 -> Look("Group balance · to settle", pendingAmt, m.pending, m.pendingContainer)
         myCents == null -> Look("Group balance · all settled up", null, m.owed, m.owedContainer)
         myCents > 0 -> Look("Your balance · you're owed", myBalance.netBalance, m.owed, m.owedContainer)
         myCents < 0 -> Look("Your balance · you owe", -myBalance.netBalance, m.owe, m.oweContainer)
@@ -232,44 +371,76 @@ private fun BalanceCard(
     }
     // With "you" known, only the payments that involve you; yours first.
     val shownDebts = if (myCents != null) debts.filter { it.fromId in meIds || it.toId in meIds } else debts
+    val note = when {
+        myCents == 0L && debts.isNotEmpty() -> "Others still have ${formatMoney(pendingAmt, currencySymbol)} to settle."
+        myCents == null -> "Set your name in Settings to see your own balance."
+        else -> null
+    }
+    val hasDetails = shownDebts.isNotEmpty() || note != null
+    val chevron by animateFloatAsState(if (expanded) 180f else 0f, tween(Motion.EXPAND_MS), label = "balanceChevron")
 
-    Column(
-        modifier.fillMaxWidth().clip(ShapeCard).background(look.bg).padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp)
-    ) {
-        Text(look.label, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium), color = look.tone)
-        if (look.amount != null) {
-            Text(formatMoney(look.amount, currencySymbol), style = MaterialTheme.typography.displayMedium.copy(lineHeight = 37.sp),
-                color = look.tone, maxLines = 1)
-        }
-        Spacer(Modifier.height(4.dp))
-        shownDebts.take(3).forEach { d ->
-            Row(
-                Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    owesAnnotated(d.fromId, d.fromName, d.toId, d.toName, meIds, pluralIds, formatMoney(d.amount, currencySymbol)),
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.weight(1f)
+    Column(modifier.fillMaxWidth().clip(ShapeCard).background(look.bg)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .then(
+                    if (hasDetails) Modifier.clickable(
+                        role = Role.Button,
+                        onClickLabel = if (expanded) "Hide payments" else "Show payments",
+                        onClick = { expanded = !expanded }
+                    ).semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" } else Modifier
                 )
-                PillButton("Settle", { onSettle(d) }, size = PillSize.Small)
+                .heightIn(min = MinTouchTarget)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(look.label, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium), color = look.tone)
+                if (look.amount != null) {
+                    Text(formatMoney(look.amount, currencySymbol), style = MaterialTheme.typography.headlineMedium,
+                        color = look.tone, maxLines = 1)
+                }
+            }
+            if (hasDetails) {
+                if (shownDebts.isNotEmpty()) {
+                    Text("${shownDebts.size} ${if (shownDebts.size == 1) "payment" else "payments"}",
+                        style = MaterialTheme.typography.labelMedium, color = look.tone)
+                }
+                Icon(Lucide.ChevronDown, contentDescription = null, tint = look.tone,
+                    modifier = Modifier.size(20.dp).rotate(chevron))
             }
         }
-        if (shownDebts.size > 3) {
-            TextButton(onClick = onOpenBalances, contentPadding = PaddingValues(horizontal = 0.dp)) {
-                Text("+${shownDebts.size - 3} more · see Balances", style = MaterialTheme.typography.labelLarge, color = p.ink)
+
+        AnimatedVisibility(
+            visible = expanded && hasDetails,
+            enter = expandVertically(tween(Motion.EXPAND_MS, easing = Motion.decelerate)) + fadeIn(tween(Motion.EXPAND_MS)),
+            exit = shrinkVertically(tween(Motion.EXPAND_MS, easing = Motion.decelerate)) + fadeOut(tween(Motion.QUICK_MS))
+        ) {
+            Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)) {
+                shownDebts.take(3).forEach { d ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            owesAnnotated(d.fromId, d.fromName, d.toId, d.toName, meIds, pluralIds, formatMoney(d.amount, currencySymbol)),
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        PillButton("Settle", { onSettle(d) }, size = PillSize.Small)
+                    }
+                }
+                if (shownDebts.size > 3) {
+                    TextButton(onClick = onOpenBalances, contentPadding = PaddingValues(horizontal = 0.dp)) {
+                        Text("+${shownDebts.size - 3} more · see Balances", style = MaterialTheme.typography.labelLarge, color = p.action)
+                    }
+                }
+                if (note != null) {
+                    Text(note, style = MaterialTheme.typography.bodySmall, color = p.ink2, modifier = Modifier.padding(vertical = 6.dp))
+                }
             }
-        }
-        val note = when {
-            myCents == 0L && debts.isNotEmpty() -> "Others still have ${formatMoney(pendingAmt, currencySymbol)} to settle."
-            myCents == null -> "Set your name in Settings to see your own balance."
-            else -> null
-        }
-        if (note != null) {
-            Text(note, style = MaterialTheme.typography.bodySmall, color = p.ink2, modifier = Modifier.padding(vertical = 6.dp))
-        } else if (shownDebts.isEmpty()) {
-            Spacer(Modifier.height(8.dp))
         }
     }
 }
@@ -339,7 +510,7 @@ private fun ExpenseRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    IconTile(expense.category.lucideIcon, tint = p.ink2)
+                    CategoryIconTile(expense.category)
                     Column(Modifier.weight(1f)) {
                         Text(expense.description, style = MaterialTheme.typography.titleSmall)
                         val sub = buildList {
@@ -373,22 +544,17 @@ private fun ExpenseRow(
             enter = expandVertically(tween(Motion.EXPAND_MS, easing = Motion.decelerate)) + fadeIn(tween(Motion.EXPAND_MS)),
             exit = shrinkVertically(tween(Motion.EXPAND_MS, easing = Motion.decelerate)) + fadeOut(tween(Motion.QUICK_MS))
         ) {
-            Column {
-                Column(
-                    Modifier
-                        .padding(horizontal = 14.dp)
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(p.tile)
-                        .padding(horizontal = 14.dp, vertical = if (hasItems) 4.dp else 6.dp)
-                ) {
-                    if (hasItems) ItemBreakdown(billItems, itemSharesByItemId, memberMap, currencySymbol)
-                    else SplitBreakdown(expense, splits, memberMap, meId, currencySymbol)
-                }
-                Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PillButton("Edit", { onEdit(expense) }, style = PillStyle.Outlined, size = PillSize.Compact, icon = Lucide.Pencil)
-                    PillButton("Delete", { onDelete(expense) }, style = PillStyle.OutlinedDestructive, size = PillSize.Compact, icon = Lucide.Trash)
-                }
+            // Edit / Delete live in the long-press menu (and swipe left to delete).
+            Column(
+                Modifier
+                    .padding(start = 14.dp, end = 14.dp, bottom = 12.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(p.tile)
+                    .padding(horizontal = 14.dp, vertical = if (hasItems) 4.dp else 6.dp)
+            ) {
+                if (hasItems) ItemBreakdown(billItems, itemSharesByItemId, memberMap, currencySymbol)
+                else SplitBreakdown(expense, splits, memberMap, meId, currencySymbol)
             }
         }
     }

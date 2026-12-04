@@ -362,14 +362,14 @@ private fun SummaryCard(
 private fun NameBanner(suggestions: List<String>, onPick: (String) -> Unit, onTypeName: () -> Unit) {
     val p = MaterialTheme.palette
     Column(
-        Modifier.fillMaxWidth().clip(ShapeCard).background(p.ink).padding(18.dp),
+        Modifier.fillMaxWidth().clip(ShapeCard).background(p.action).padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("Which member are you?", style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold),
-            color = p.onInk, modifier = Modifier.semantics { heading() })
+            color = p.onAction, modifier = Modifier.semantics { heading() })
         Text(
             "Pick your name to see what you owe and what you're owed in every group.",
-            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp), color = p.onInk.copy(alpha = 0.85f)
+            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp), color = p.onAction.copy(alpha = 0.85f)
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             suggestions.forEach { name -> BannerChip(name) { onPick(name) } }
@@ -391,10 +391,10 @@ private fun BannerChip(text: String, onClick: () -> Unit) {
         Text(
             text,
             style = MaterialTheme.typography.labelMedium,
-            color = p.onInk,
+            color = p.onAction,
             modifier = Modifier
                 .clip(ShapeFull)
-                .background(p.onInk.copy(alpha = 0.14f))
+                .background(p.onAction.copy(alpha = 0.14f))
                 .heightIn(min = 34.dp)
                 .padding(horizontal = 14.dp, vertical = 8.dp)
         )
@@ -507,7 +507,7 @@ private fun GroupCard(
 @Composable
 private fun EmojiTile(emoji: String, size: androidx.compose.ui.unit.Dp = 44.dp) {
     Box(
-        Modifier.size(size).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.palette.field),
+        Modifier.size(size).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.palette.actionContainer),
         contentAlignment = Alignment.Center
     ) { Text(emoji, fontSize = 22.sp) }
 }
@@ -564,7 +564,7 @@ private fun EmojiGrid(selected: String, onSelect: (String) -> Unit) {
                             .heightIn(min = 52.dp)
                             .clip(shape)
                             .background(if (isSelected) p.card else p.field)
-                            .then(if (isSelected) Modifier.border(2.dp, p.ink, shape) else Modifier)
+                            .then(if (isSelected) Modifier.border(2.dp, p.action, shape) else Modifier)
                             .selectable(selected = isSelected, role = Role.RadioButton) { onSelect(emoji) },
                         contentAlignment = Alignment.Center
                     ) { Text(emoji, fontSize = 24.sp) }

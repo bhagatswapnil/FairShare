@@ -61,6 +61,7 @@ import com.splitexpense.data.model.formatMoney
 import com.splitexpense.data.model.formatMoneyCompact
 import com.splitexpense.ui.theme.*
 import com.splitexpense.util.displayName
+import com.splitexpense.util.color
 
 // FairShare "Warm paper" component kit (design_handoff_fairshare_redesign/README.md › Components).
 // Colours come from MaterialTheme.palette / MaterialTheme.money only; shapes and spacing from
@@ -133,8 +134,8 @@ fun IconTile(
     size: Dp = 40.dp,
     iconSize: Dp = 22.dp,
     shape: Shape = ShapeTile,
-    container: Color = MaterialTheme.palette.field,
-    tint: Color = MaterialTheme.palette.ink,
+    container: Color = MaterialTheme.palette.actionContainer,
+    tint: Color = MaterialTheme.palette.onActionContainer,
 ) {
     Box(modifier.size(size).clip(shape).background(container), contentAlignment = Alignment.Center) {
         Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(iconSize))
@@ -213,7 +214,7 @@ fun StatusPill(
 fun FairProgressBar(fraction: Float, modifier: Modifier = Modifier) {
     val p = MaterialTheme.palette
     Box(modifier.height(6.dp).clip(RoundedCornerShape(3.dp)).background(p.line)) {
-        Box(Modifier.fillMaxHeight().fillMaxWidth(fraction.coerceIn(0f, 1f)).clip(RoundedCornerShape(3.dp)).background(p.ink))
+        Box(Modifier.fillMaxHeight().fillMaxWidth(fraction.coerceIn(0f, 1f)).clip(RoundedCornerShape(3.dp)).background(p.action))
     }
 }
 
@@ -248,7 +249,10 @@ fun MoneyText(
 
 // ── Avatars ────────────────────────────────────────────────────────────────────────────────────
 
-/** Neutral initial on a `field` circle; the user's own avatar ("you") is ink-filled. */
+/**
+ * Initial on a circle: a hued tonal pair from the name (colourful accents) or `field` (Ink); the
+ * user's own avatar ("you") is filled with the action colour.
+ */
 @Composable
 fun Avatar(
     name: String,
@@ -260,8 +264,11 @@ fun Avatar(
     content: Color? = null,
 ) {
     val p = MaterialTheme.palette
-    val bg = container ?: if (isYou) p.ink else p.field
-    val fg = content ?: if (isYou) p.onInk else p.ink
+    val hued = if (p.colourful && !isYou && container == null) {
+        avatarColors(Color(com.splitexpense.util.nameToAvatarColor(name)), p.isDark)
+    } else null
+    val bg = container ?: hued?.first ?: if (isYou) p.action else p.field
+    val fg = content ?: hued?.second ?: if (isYou) p.onAction else p.ink
     // The initial is sized from the circle, not the font scale, so it never overflows.
     val fontSize = with(LocalDensity.current) { (size * 0.42f).toSp() }
     Box(
@@ -420,7 +427,7 @@ private fun FairFieldFrame(
     val p = MaterialTheme.palette
     val ring = when {
         error != null -> MaterialTheme.money.owe
-        focused -> p.ink
+        focused -> p.action
         else -> null
     }
     Column(Modifier.alpha(if (enabled) 1f else 0.45f)) {
@@ -540,11 +547,24 @@ fun FairChip(
     checkWhenSelected: Boolean = false,
     multiSelect: Boolean = false,
     enabled: Boolean = true,
+    outlineWhenSelected: Boolean = false,
+    iconTint: Color? = null,
 ) {
     val p = MaterialTheme.palette
-    val bg by animateColorAsState(if (selected) p.action else Color.Transparent, tween(Motion.QUICK_MS), label = "chip")
-    val fg = if (selected) p.onAction else p.ink
-    val lead = if (selected && checkWhenSelected) Lucide.Check else icon
+    // outlineWhenSelected: selection is a 2 dp action-coloured outline (no fill, no check).
+    val filled = selected && !outlineWhenSelected
+    val bg by animateColorAsState(if (filled) p.action else Color.Transparent, tween(Motion.QUICK_MS), label = "chip")
+    val fg = when {
+        filled -> p.onAction
+        selected -> p.action
+        else -> p.ink
+    }
+    val lead = if (selected && checkWhenSelected && !outlineWhenSelected) Lucide.Check else icon
+    val outline = when {
+        !selected -> Modifier.border(1.dp, p.chip, ShapeFull)
+        outlineWhenSelected -> Modifier.border(2.dp, p.action, ShapeFull)
+        else -> Modifier
+    }
     val selection = if (multiSelect) {
         Modifier.toggleable(value = selected, enabled = enabled, role = Role.Checkbox, onValueChange = { onClick() })
     } else {
@@ -559,12 +579,14 @@ fun FairChip(
                 .heightIn(min = 36.dp)
                 .clip(ShapeFull)
                 .background(bg)
-                .then(if (!selected) Modifier.border(1.dp, p.chip, ShapeFull) else Modifier)
+                .then(outline)
                 .padding(start = if (lead != null) 10.dp else 14.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            if (lead != null) Icon(lead, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
+            // A custom icon colour (category chips) applies unless the chip is filled.
+            val leadTint = if (iconTint != null && !filled && lead == icon) iconTint else fg
+            if (lead != null) Icon(lead, contentDescription = null, tint = leadTint, modifier = Modifier.size(16.dp))
             Text(
                 text,
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
@@ -574,10 +596,11 @@ fun FairChip(
     }
 }
 
-/** Category chip: Lucide icon + the full category name (never truncated). */
+/** Category chip: Lucide icon in the category's colour + the full category name (never truncated). */
 @Composable
 fun CategoryChip(category: Category, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) =
-    FairChip(category.displayName(), selected, onClick, modifier, icon = category.lucideIcon)
+    FairChip(category.displayName(), selected, onClick, modifier, icon = category.lucideIcon,
+        iconTint = com.splitexpense.ui.theme.categoryTileColors(category.color(), MaterialTheme.palette.isDark).second)
 
 // ── Buttons ────────────────────────────────────────────────────────────────────────────────────
 
@@ -718,7 +741,7 @@ fun <T> FairSegmented(
                     label(option),
                     style = (if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium)
                         .copy(fontWeight = if (isSelected) (if (compact) FontWeight.Bold else FontWeight.SemiBold) else FontWeight.Normal),
-                    color = if (isSelected) p.ink else p.ink2,
+                    color = if (isSelected) p.action else p.ink2,
                     maxLines = 1
                 )
             }
@@ -839,7 +862,7 @@ fun ConfirmDialog(
         ) {
             if (icon != null) {
                 val (bg, fg) = when (iconTone) {
-                    DialogTone.Neutral -> p.field to p.ink
+                    DialogTone.Neutral -> p.actionContainer to p.onActionContainer
                     DialogTone.Destructive -> m.oweContainer to m.owe
                     DialogTone.Warning -> m.pendingContainer to m.pending
                 }
@@ -898,7 +921,7 @@ fun GroupBottomNav(selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = 
     ) {
         items.forEachIndexed { i, item ->
             val active = i == selected
-            val pill by animateColorAsState(if (active) p.field else Color.Transparent, tween(Motion.QUICK_MS), label = "nav")
+            val pill by animateColorAsState(if (active) p.actionContainer else Color.Transparent, tween(Motion.QUICK_MS), label = "nav")
             Column(
                 Modifier
                     .weight(1f)
@@ -909,7 +932,7 @@ fun GroupBottomNav(selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = 
                 verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
             ) {
                 Box(Modifier.size(width = 60.dp, height = 32.dp).clip(ShapeFull).background(pill), contentAlignment = Alignment.Center) {
-                    Icon(item.icon, contentDescription = null, tint = if (active) p.ink else p.ink2, modifier = Modifier.size(22.dp))
+                    Icon(item.icon, contentDescription = null, tint = if (active) p.onActionContainer else p.ink2, modifier = Modifier.size(22.dp))
                 }
                 Text(
                     item.label,
@@ -1018,10 +1041,10 @@ fun RadioRow(
         horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Box(
-            Modifier.size(22.dp).border(2.dp, if (selected) p.ink else p.chip, CircleShape),
+            Modifier.size(22.dp).border(2.dp, if (selected) p.action else p.chip, CircleShape),
             contentAlignment = Alignment.Center
         ) {
-            if (selected) Box(Modifier.size(10.dp).clip(CircleShape).background(p.ink))
+            if (selected) Box(Modifier.size(10.dp).clip(CircleShape).background(p.action))
         }
         if (leading != null) {
             Text(leading, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold), modifier = Modifier.widthIn(min = 28.dp))
@@ -1037,17 +1060,23 @@ fun RadioRow(
 
 /** 22 dp checkbox visual (6 dp corners): ink fill + ✓ when checked, 2 dp `chip` outline when not. Put the toggle on the row. */
 @Composable
-fun FairCheckbox(checked: Boolean, modifier: Modifier = Modifier) {
+fun FairCheckbox(
+    checked: Boolean,
+    modifier: Modifier = Modifier,
+    color: Color = MaterialTheme.palette.action,
+    checkColor: Color = MaterialTheme.palette.onAction,
+    size: Dp = 22.dp,
+) {
     val p = MaterialTheme.palette
     Box(
         modifier
-            .size(22.dp)
+            .size(size)
             .clip(ShapeCheckbox)
-            .background(if (checked) p.action else Color.Transparent)
+            .background(if (checked) color else Color.Transparent)
             .then(if (!checked) Modifier.border(2.dp, p.chip, ShapeCheckbox) else Modifier),
         contentAlignment = Alignment.Center
     ) {
-        if (checked) Icon(Lucide.Check, contentDescription = null, tint = p.onAction, modifier = Modifier.size(16.dp))
+        if (checked) Icon(Lucide.Check, contentDescription = null, tint = checkColor, modifier = Modifier.size(size * 0.72f))
     }
 }
 

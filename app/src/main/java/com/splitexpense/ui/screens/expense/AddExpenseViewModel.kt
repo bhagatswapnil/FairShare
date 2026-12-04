@@ -493,9 +493,14 @@ class AddExpenseViewModel(
             }
             val finalAmount = totalCents.centsToAmount()
             // Member order (not selection order) decides who gets a spare cent — deterministic.
-            val selected = s.members.map { it.id }.filter { it in s.selectedMemberIds }
+            val selected = splitIncludedIds(s.splitType, s.members.map { it.id }, s.selectedMemberIds, s.customSplits)
             if (selected.isEmpty()) {
-                _state.update { it.copy(error = "Select at least one member") }; return
+                val msg = when (s.splitType) {
+                    SplitType.EQUAL -> "Add a member first"
+                    SplitType.PERCENTAGE -> "Enter a percentage for at least one member"
+                    SplitType.AMOUNT -> "Enter an amount for at least one member"
+                }
+                _state.update { it.copy(error = msg) }; return
             }
             fun fmt(cents: Long) = "${s.currencySymbol}${cents.centsToAmount().toAmountInput()}"
 
@@ -585,4 +590,20 @@ class AddExpenseViewModel(
 
         private fun roundPercent(p: Double) = Math.round(p * 100) / 100.0
     }
+}
+
+/**
+ * Who a standard split covers, in member order (the same rule as bill items): Equal → the picked
+ * members, none picked = everyone; Percentage / Amount → members with a value above zero (blank =
+ * not involved).
+ */
+internal fun splitIncludedIds(
+    type: SplitType,
+    memberIds: List<String>,
+    selected: Set<String>,
+    customSplits: Map<String, String>,
+): List<String> = when (type) {
+    SplitType.EQUAL -> memberIds.filter { it in selected }.ifEmpty { memberIds }
+    SplitType.PERCENTAGE, SplitType.AMOUNT ->
+        memberIds.filter { (parseAmount(customSplits[it] ?: "") ?: 0.0) > 0.0 }
 }

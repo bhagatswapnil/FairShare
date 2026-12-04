@@ -24,6 +24,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -201,15 +202,14 @@ fun AddExpenseScreen(
                     onProportionalToggle = viewModel::onToggleProportionalAdjustments,
                 )
             } else {
-                SplitTypeSelector(state.splitType, viewModel::onSplitTypeChange)
-                MemberSplitSection(
+                SplitCard(
                     members             = state.members,
-                    meId                = meId,
                     selectedIds         = state.selectedMemberIds,
                     splitType           = state.splitType,
                     amount              = parseAmount(state.amount) ?: 0.0,
                     customSplits        = state.customSplits,
                     currencySymbol      = state.currencySymbol,
+                    onSplitTypeChange   = viewModel::onSplitTypeChange,
                     onToggleMember      = viewModel::onMemberToggle,
                     onCustomSplitChange = viewModel::onCustomSplitChange
                 )
@@ -280,7 +280,7 @@ private fun AmountCard(amount: String, onAmountChange: (String) -> Unit, currenc
         // The whole card focuses the field (and opens the numeric keypad).
         onClick = { runCatching { focus.requestFocus() } },
         onClickLabel = "Enter amount",
-        border = if (focused) p.ink else p.line,
+        border = if (focused) p.action else p.line,
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)
     ) {
         Text("Amount", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium), color = p.ink2)
@@ -319,163 +319,88 @@ private fun ItemsTotalCard(total: Double, currencySymbol: String) {
 
 // ── Split ──────────────────────────────────────────────────────────────────────────────────────
 
-/** Equal | Percent | Amount — the shared segmented control. */
-@Composable
-private fun SplitTypeSelector(selected: SplitType, onSelect: (SplitType) -> Unit) {
-    FairSegmented(
-        options = SplitType.entries,
-        selected = selected,
-        onSelect = onSelect,
-        label = { when (it) { SplitType.EQUAL -> "Equal"; SplitType.PERCENTAGE -> "Percent"; SplitType.AMOUNT -> "Amount" } },
-        a11yLabel = { when (it) { SplitType.EQUAL -> "Split equally"; SplitType.PERCENTAGE -> "Split by percentage"; SplitType.AMOUNT -> "Split by amount" } },
-    )
-}
-
 /**
- * "Split among · n" with "₹480.00/person" / "Total 100.0% ✓" / "₹X of ₹Y", then one card of
- * member rows: checkbox, avatar, name (+ live share under it for % and amount), and the share, a
- * value box, or "not involved".
+ * The standard split, laid out like a bill item's editor: a card with the compact "= Equal |
+ * % Share | ₹ Amount" control, then outlined member chips (Equal; none picked = everyone) or a
+ * 2-column grid of % / ₹ boxes (blank = not involved), and a summary line underneath.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MemberSplitSection(
+private fun SplitCard(
     members: List<Member>,
-    meId: String?,
     selectedIds: Set<String>,
     splitType: SplitType,
     amount: Double,
     customSplits: Map<String, String>,
     currencySymbol: String,
+    onSplitTypeChange: (SplitType) -> Unit,
     onToggleMember: (String) -> Unit,
     onCustomSplitChange: (String, String) -> Unit
 ) {
     val p = MaterialTheme.palette
-    val m = MaterialTheme.money
     val totalCents = amount.takeIf { it > 0 }?.toCents() ?: 0L
-    val selectedInOrder = members.map { it.id }.filter { it in selectedIds }
-    // Exactly what will be saved: whole cents, spare cents to the first members (100 / 3 → 33.34, 33.33, 33.33).
-    val evenShares = remember(selectedInOrder, totalCents) { splitEvenly(totalCents, selectedInOrder) }
-    val pctShares = remember(selectedInOrder, customSplits, totalCents) {
-        allocateByWeight(totalCents, selectedInOrder.associateWith { parseAmount(customSplits[it] ?: "") ?: 0.0 })
-    }
+    fun value(id: String) = parseAmount(customSplits[id] ?: "") ?: 0.0
+    val included = splitIncludedIds(splitType, members.map { it.id }, selectedIds, customSplits)
 
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            FormLabel("Split among · ${selectedIds.size}", Modifier.weight(1f))
-            when (splitType) {
-                SplitType.EQUAL -> if (selectedIds.isNotEmpty() && amount > 0) {
-                    Text("${formatMoney(amount / selectedIds.size, currencySymbol)}/person", style = MaterialTheme.typography.labelLarge)
-                }
-                SplitType.PERCENTAGE -> {
-                    val total = selectedInOrder.sumOf { parseAmount(customSplits[it] ?: "") ?: 0.0 }
-                    val ok = kotlin.math.abs(total - 100.0) < 0.01
-                    TotalLine("Total ${BigDecimal.valueOf(total).setScale(1, RoundingMode.HALF_UP).toPlainString()}%", ok)
-                }
-                SplitType.AMOUNT -> {
-                    val sum = selectedInOrder.sumOf { (parseAmount(customSplits[it] ?: "") ?: 0.0).toCents() }
-                    TotalLine("${formatMoney(sum.centsToAmount(), currencySymbol)} of ${formatMoney(amount, currencySymbol)}",
-                        sum == totalCents && totalCents > 0)
-                }
-            }
-        }
-        FairCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
-            members.forEachIndexed { i, member ->
-                if (i > 0) FairDivider()
-                val isSelected = member.id in selectedIds
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .toggleable(value = isSelected, role = Role.Checkbox) { onToggleMember(member.id) }
-                        .heightIn(min = 52.dp)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    FairCheckbox(isSelected)
-                    Avatar(member.name, size = 32.dp, isYou = member.id == meId)
-                    Column(Modifier.weight(1f)) {
-                        Row {
-                            Text(member.name, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
-                                color = if (isSelected) p.ink else p.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false))
-                            if (member.id == meId) Text(" (you)", style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp), color = p.ink2)
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        FormLabel("Split among · ${included.size}")
+        FairCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                FairSegmented(
+                    options = SplitType.entries,
+                    selected = splitType,
+                    onSelect = onSplitTypeChange,
+                    label = { when (it) { SplitType.EQUAL -> "= Equal"; SplitType.PERCENTAGE -> "% Share"; SplitType.AMOUNT -> "$currencySymbol Amount" } },
+                    a11yLabel = { when (it) { SplitType.EQUAL -> "Split equally"; SplitType.PERCENTAGE -> "Split by percentage"; SplitType.AMOUNT -> "Split by amount" } },
+                    compact = true,
+                )
+                when (splitType) {
+                    SplitType.EQUAL -> {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            members.forEach { member ->
+                                FairChip(member.name, member.id in selectedIds, { onToggleMember(member.id) },
+                                    multiSelect = true, outlineWhenSelected = true)
+                            }
                         }
-                        if (isSelected && splitType == SplitType.PERCENTAGE && totalCents > 0) {
-                            Text(formatMoney((pctShares[member.id] ?: 0L).centsToAmount(), currencySymbol),
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp), color = p.ink2)
+                        if (selectedIds.none { id -> members.any { it.id == id } }) {
+                            SummaryLine("Nobody picked — split equally among everyone", tone = p.ink2, bold = false)
+                        } else if (totalCents > 0) {
+                            SummaryLine("${formatMoney(amount / included.size, currencySymbol)}/person", tone = p.ink)
                         }
                     }
-                    when {
-                        !isSelected -> Text("not involved", style = MaterialTheme.typography.bodySmall, color = p.ink2)
-                        splitType == SplitType.EQUAL -> if (totalCents > 0) {
-                            Text(formatMoney((evenShares[member.id] ?: 0L).centsToAmount(), currencySymbol), style = NumBody)
-                        }
-                        else -> ValueBox(
-                            value = customSplits[member.id] ?: "",
-                            onValueChange = { v -> sanitizeDecimalInput(v)?.let { onCustomSplitChange(member.id, it) } },
-                            prefix = if (splitType == SplitType.AMOUNT) currencySymbol else null,
-                            suffix = if (splitType == SplitType.PERCENTAGE) "%" else null,
-                            contentDescription = "${member.name} ${if (splitType == SplitType.PERCENTAGE) "percent" else "amount"}",
-                            width = if (splitType == SplitType.AMOUNT) 112.dp else 84.dp
+                    SplitType.PERCENTAGE -> {
+                        WeightGrid(members, customSplits, columns = 2, suffix = "%", prefix = null, Modifier, onCustomSplitChange)
+                        val total = members.sumOf { value(it.id) }
+                        val ok = kotlin.math.abs(total - 100.0) < 0.01
+                        SummaryLine(
+                            "Total: ${BigDecimal.valueOf(total).setScale(1, RoundingMode.HALF_UP).toPlainString()}%" +
+                                if (ok) "" else " — should equal 100%",
+                            ok = ok
                         )
                     }
+                    SplitType.AMOUNT -> {
+                        WeightGrid(members, customSplits, columns = 2, suffix = null, prefix = currencySymbol, Modifier,
+                            onCustomSplitChange, kind = "amount")
+                        val sum = members.sumOf { value(it.id).toCents() }
+                        SummaryLine("${formatMoney(sum.centsToAmount(), currencySymbol)} of ${formatMoney(amount, currencySymbol)}",
+                            ok = sum == totalCents && totalCents > 0)
+                    }
                 }
             }
         }
     }
 }
 
+/** The line under a split: plain ([tone]) or a total that's green ✓ when [ok], amber otherwise. */
 @Composable
-private fun TotalLine(text: String, ok: Boolean) {
+private fun SummaryLine(text: String, ok: Boolean? = null, tone: Color? = null, bold: Boolean = true) {
     val m = MaterialTheme.money
+    val color = tone ?: if (ok == true) m.owed else m.pending
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(text, style = MaterialTheme.typography.labelLarge, color = if (ok) m.owed else m.pending)
-        if (ok) Icon(Lucide.Check, contentDescription = null, tint = m.owed, modifier = Modifier.size(18.dp))
+        Text(text, style = MaterialTheme.typography.bodySmall.copy(fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal),
+            color = color)
+        if (ok == true) Icon(Lucide.Check, contentDescription = null, tint = m.owed, modifier = Modifier.size(16.dp))
     }
-}
-
-/** 84×40 (or wider) `field` box with a right-aligned 15/600 value and a % or ₹ affix. */
-@Composable
-private fun ValueBox(
-    value: String,
-    onValueChange: (String) -> Unit,
-    prefix: String?,
-    suffix: String?,
-    contentDescription: String,
-    width: Dp,
-) {
-    val p = MaterialTheme.palette
-    val source = remember { MutableInteractionSource() }
-    val focused by source.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(12.dp)
-    BasicTextField(
-        value = value,
-        onValueChange = onValueChange,
-        singleLine = true,
-        textStyle = MaterialTheme.typography.titleSmall.copy(color = p.ink, textAlign = TextAlign.End),
-        cursorBrush = SolidColor(p.accent),
-        interactionSource = source,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-        modifier = Modifier.width(width).semantics { this.contentDescription = contentDescription },
-        decorationBox = { inner ->
-            Row(
-                Modifier
-                    .heightIn(min = 40.dp)
-                    .clip(shape)
-                    .background(p.field)
-                    .then(if (focused) Modifier.border(2.dp, p.ink, shape) else Modifier)
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                if (prefix != null) Text(prefix, style = MaterialTheme.typography.titleSmall, color = p.ink2)
-                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                    if (value.isEmpty()) Text("0", style = MaterialTheme.typography.titleSmall, color = p.chip)
-                    inner()
-                }
-                if (suffix != null) Text(suffix, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Normal), color = p.ink2)
-            }
-        }
-    )
 }
 
 // ── G6 skeleton ────────────────────────────────────────────────────────────────────────────────

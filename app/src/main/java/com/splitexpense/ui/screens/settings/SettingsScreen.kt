@@ -24,6 +24,7 @@ import com.splitexpense.SplitExpenseApplication
 import com.splitexpense.ui.components.*
 import com.splitexpense.ui.screens.home.BackupRestoreState
 import com.splitexpense.ui.screens.home.HomeViewModel
+import com.splitexpense.ui.theme.AccentColor
 import com.splitexpense.ui.theme.ThemeMode
 import com.splitexpense.ui.theme.money
 import com.splitexpense.ui.theme.palette
@@ -31,7 +32,7 @@ import com.splitexpense.util.ApiKeyManager
 import com.splitexpense.util.currencyOptionFor
 import kotlinx.coroutines.launch
 
-private enum class SettingsSheet { NAME, API_KEY, CURRENCY, THEME }
+private enum class SettingsSheet { NAME, API_KEY, CURRENCY, APPEARANCE }
 
 /**
  * B1 — Settings (replaces the old Home ⋮ menu). Grouped cards: You › Your name; Bill scanning ›
@@ -52,6 +53,8 @@ fun SettingsScreen(
     val themeName by settings.themeMode.collectAsStateWithLifecycle()
     val dynamic by settings.dynamicColor.collectAsStateWithLifecycle()
     val themeMode = runCatching { ThemeMode.valueOf(themeName) }.getOrDefault(ThemeMode.SYSTEM)
+    val accentName by settings.accentColor.collectAsStateWithLifecycle()
+    val accent = AccentColor.fromName(accentName)
     val dynamicAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
     var sheet by rememberSaveable { mutableStateOf<SettingsSheet?>(null) }
@@ -156,10 +159,11 @@ fun SettingsScreen(
                 )
                 FairDivider()
                 SettingsRow(
-                    title = "Theme",
-                    subtitle = themeMode.label(),
+                    title = "Appearance",
+                    subtitle = if (dynamic && dynamicAvailable) "Wallpaper colours · ${themeMode.label()}"
+                        else "${accent.label} · ${themeMode.label()}",
                     icon = Lucide.Palette, chevron = true,
-                    onClick = { sheet = SettingsSheet.THEME }
+                    onClick = { sheet = SettingsSheet.APPEARANCE }
                 )
                 FairDivider()
                 SettingsRow(
@@ -218,9 +222,12 @@ fun SettingsScreen(
             onApply = { viewModel.setCurrencyCode(it); sheet = null },
             onDismiss = { sheet = null }
         )
-        SettingsSheet.THEME -> ThemeSheet(
-            current = themeMode,
-            onApply = { settings.setThemeMode(it.name); sheet = null },
+        SettingsSheet.APPEARANCE -> AppearanceSheet(
+            mode = themeMode,
+            accent = accent,
+            wallpaperColours = dynamic && dynamicAvailable,
+            onModeChange = { settings.setThemeMode(it.name) },
+            onAccentChange = { settings.setAccentColor(it.name) },
             onDismiss = { sheet = null }
         )
         null -> Unit

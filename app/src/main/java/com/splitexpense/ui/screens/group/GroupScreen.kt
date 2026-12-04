@@ -85,6 +85,8 @@ fun GroupScreen(
     val deleteExpenseTarget = state.expenses.find { it.id == deleteExpenseId }
     // Payment sheet: null = closed, "" = blank "Record a payment", "from_to" = pre-filled from that debt.
     var paymentKey by rememberSaveable { mutableStateOf<String?>(null) }
+    // Expenses "Paid by" filter (member id); hoisted so Balances can jump to it.
+    var payerFilterId by rememberSaveable { mutableStateOf<String?>(null) }
     val paymentDebt = state.simplifiedDebts.find { paymentKeyFor(it) == paymentKey }
     var showOverflow by remember { mutableStateOf(false) }
 
@@ -204,6 +206,8 @@ fun GroupScreen(
                                 pending = pendingAmt,
                                 currencySymbol = currencySymbol,
                                 alpha = 1f - collapsedFraction,
+                                // No name set: the balance card already shows the group's pending total.
+                                showStatus = state.myBalance != null || state.expenses.isEmpty(),
                             )
                         },
                         expenses                = state.expenses,
@@ -220,7 +224,9 @@ fun GroupScreen(
                         onSettle                = { paymentKey = paymentKeyFor(it) },
                         onOpenBalances          = { scope.launch { pagerState.animateScrollToPage(2) } },
                         onDelete                = { deleteExpenseId = it.id },
-                        onEdit                  = { onEditExpense(it.id) }
+                        onEdit                  = { onEditExpense(it.id) },
+                        payerFilterId           = payerFilterId,
+                        onPayerFilterChange     = { payerFilterId = it }
                     )
                     1 -> MembersTab(
                         groupId             = groupId,
@@ -249,7 +255,15 @@ fun GroupScreen(
                         meIds             = state.myBalance?.memberIds?.toSet() ?: emptySet(),
                         pluralIds         = pluralIds,
                         onOpenPayment     = { paymentKey = it },
-                        onUndoSettle      = { viewModel.deleteSettlement(it) }
+                        onUndoSettle      = { viewModel.deleteSettlement(it) },
+                        onShowPaidBy      = { memberId ->
+                            payerFilterId = memberId
+                            scope.launch {
+                                pagerState.animateScrollToPage(0)
+                                // Header (0) and balance card (1) scroll away: the filter row and results lead.
+                                if (state.expenses.isNotEmpty()) expensesList.animateScrollToItem(2)
+                            }
+                        }
                     )
                     3 -> ChartsTab(state.categorySpending, state.balances, state.expenses.size, currencySymbol)
                     else -> Box(Modifier.fillMaxSize())
@@ -441,6 +455,7 @@ private fun GroupTopBar(
 /**
  * "🏖️ Goa Trip" (28/800), "5 members · Beach week with the gang" (count first, never truncated),
  * then Total spent · Expenses · Pending tiles (Pending amber; "Settled / Status" green when clear).
+ * [showStatus] false (no name set) drops the Pending / Settled tile — the balance card says it.
  */
 @Composable
 private fun GroupHeader(
@@ -453,6 +468,7 @@ private fun GroupHeader(
     pending: Double,
     currencySymbol: String,
     alpha: Float,
+    showStatus: Boolean = true,
 ) {
     val p = MaterialTheme.palette
     val m = MaterialTheme.money
@@ -478,7 +494,12 @@ private fun GroupHeader(
             if (settled) HeaderTile("Settled", "Status", mod, tone = m.owed, bg = m.owedContainer)
             else HeaderTile(formatMoney(pending, currencySymbol), "Pending", mod, tone = m.pending, bg = m.pendingContainer)
         }
-        if (large) {
+        if (!showStatus) {
+            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                total(Modifier.weight(1.3f).fillMaxHeight())
+                count(Modifier.weight(1f).fillMaxHeight())
+            }
+        } else if (large) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     total(Modifier.weight(1f).fillMaxHeight()); count(Modifier.weight(1f).fillMaxHeight())

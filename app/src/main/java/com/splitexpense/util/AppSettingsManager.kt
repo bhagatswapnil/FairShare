@@ -1,6 +1,8 @@
 package com.splitexpense.util
 
+import android.app.UiModeManager
 import android.content.Context
+import android.os.Build
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,6 +21,8 @@ import kotlinx.coroutines.flow.asStateFlow
  * immediately on every other screen currently alive, with no DB round-trip needed.
  */
 class AppSettingsManager(context: Context) {
+
+    private val appContext = context.applicationContext
 
     private val prefs = context.getSharedPreferences("fairshare_prefs", Context.MODE_PRIVATE)
 
@@ -51,6 +55,25 @@ class AppSettingsManager(context: Context) {
     fun setThemeMode(mode: String) {
         prefs.edit().putString(KEY_THEME, mode).apply()
         _themeMode.value = mode
+        applyNightMode()
+    }
+
+    /**
+     * Android 12+: hands the app's Theme choice to the system (UiModeManager.setApplicationNightMode),
+     * so the launch screen and `@color/window_background` already use the app's light/dark before
+     * any app code runs — no light flash when the app is set to Dark on a light phone (or the other
+     * way round). The system persists it; calling it again with the same value is a no-op.
+     */
+    fun applyNightMode() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val ui = appContext.getSystemService(UiModeManager::class.java) ?: return
+        ui.setApplicationNightMode(
+            when (_themeMode.value) {
+                "LIGHT" -> UiModeManager.MODE_NIGHT_NO
+                "DARK" -> UiModeManager.MODE_NIGHT_YES
+                else -> UiModeManager.MODE_NIGHT_AUTO
+            }
+        )
     }
 
     /** Settings › Match wallpaper colours (Material You, Android 12+). Money colours stay fixed. */
@@ -62,7 +85,17 @@ class AppSettingsManager(context: Context) {
         _dynamicColor.value = enabled
     }
 
+    /** Settings › Appearance › Colour: an [com.splitexpense.ui.theme.AccentColor] name. */
+    private val _accentColor = MutableStateFlow(prefs.getString(KEY_ACCENT, null) ?: "INDIGO")
+    val accentColor: StateFlow<String> = _accentColor.asStateFlow()
+
+    fun setAccentColor(name: String) {
+        prefs.edit().putString(KEY_ACCENT, name).apply()
+        _accentColor.value = name
+    }
+
     companion object {
+        private const val KEY_ACCENT = "accent_color"
         private const val KEY_THEME = "theme_mode"
         private const val KEY_DYNAMIC = "dynamic_color"
         private const val KEY_MY_NAME = "my_name"

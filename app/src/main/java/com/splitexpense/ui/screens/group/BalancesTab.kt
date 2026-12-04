@@ -58,7 +58,8 @@ internal fun paymentKeyFor(debt: DebtTransaction) = "${debt.fromId}_${debt.toId}
 /**
  * E1 / E2 — Balances: Settle up (count pill, Record a payment, debt rows with ✓ Settle), Settled
  * (payment rows with Undo → I4), Total spend (each person's share from their split amounts, with
- * the "Paid ₹X − gets back ₹Y" formula, expanding to a per-expense list) and Who paid what.
+ * the "Paid ₹X − gets back ₹Y" formula, expanding to a per-expense list ending in "Expenses X paid ›")
+ * and Who paid what (tap a row → Expenses filtered by that payer).
  */
 @Composable
 internal fun BalancesTab(
@@ -75,7 +76,9 @@ internal fun BalancesTab(
     pluralIds: Set<String>,
     /** Opens the payment sheet (hosted by GroupScreen): "" = blank, "from_to" = pre-filled from that debt. */
     onOpenPayment: (String) -> Unit,
-    onUndoSettle: (Settlement) -> Unit
+    onUndoSettle: (Settlement) -> Unit,
+    /** Jumps to the Expenses tab filtered to what this member paid. */
+    onShowPaidBy: (String) -> Unit = {},
 ) {
     // The user's own debts first — that's what they open this tab for.
     val sortedDebts = remember(debts, meIds) { debts.sortedByDescending { it.fromId in meIds || it.toId in meIds } }
@@ -175,7 +178,8 @@ internal fun BalancesTab(
                             netBalance    = balances.find { it.memberId == member.id }?.netBalance ?: 0.0,
                             breakdown     = memberBreakdown[member.id]?.sortedByDescending { it.second } ?: emptyList(),
                             currencySymbol = currencySymbol,
-                            accountName   = accountNameByMember[member.id]
+                            accountName   = accountNameByMember[member.id],
+                            onShowPaid    = { onShowPaidBy(member.id) }
                         )
                     }
                 }
@@ -186,7 +190,9 @@ internal fun BalancesTab(
             item(key = "spend_header") { BalancesHeader("Who paid what") }
             item(key = "spend_card") {
                 FairCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
-                    memberSpend.forEach { (member, spent) -> WhoPaidRow(member, spent, totalSpent, currencySymbol) }
+                    memberSpend.forEach { (member, spent) ->
+                        WhoPaidRow(member, spent, totalSpent, currencySymbol, onClick = { onShowPaidBy(member.id) })
+                    }
                 }
             }
         }
@@ -301,7 +307,8 @@ private fun TotalSpendRow(
     breakdown: List<Pair<String, Double>>,
     currencySymbol: String,
     /** Non-null when this member settles as part of a linked account. */
-    accountName: String? = null
+    accountName: String? = null,
+    onShowPaid: () -> Unit = {},
 ) {
     val p = MaterialTheme.palette
     var expanded by rememberSaveable(member.id) { mutableStateOf(false) }
@@ -360,22 +367,38 @@ private fun TotalSpendRow(
                         Text(formatMoney(amount, currencySymbol), style = MaterialTheme.typography.labelLarge)
                     }
                 }
+                if (totalPaid > 0.005) {
+                    FairDivider()
+                    TextButton(onClick = onShowPaid, contentPadding = PaddingValues(horizontal = 0.dp)) {
+                        Text("Expenses ${if (isMe) "you" else member.name} paid", style = MaterialTheme.typography.labelLarge, color = p.action)
+                        Icon(Lucide.ChevronRight, contentDescription = null, tint = p.action, modifier = Modifier.size(18.dp))
+                    }
+                }
             }
         }
     }
 }
 
-/** Name, amount paid and % of the total (one rounding rule), over a 6 dp ink bar of that share. */
+/**
+ * Name, amount paid and % of the total (one rounding rule), over a 6 dp ink bar of that share.
+ * Tap → the Expenses tab filtered to what this member paid.
+ */
 @Composable
-private fun WhoPaidRow(member: Member, spent: Double, total: Double, currencySymbol: String) {
+private fun WhoPaidRow(member: Member, spent: Double, total: Double, currencySymbol: String, onClick: () -> Unit) {
     val p = MaterialTheme.palette
-    Column(Modifier.padding(vertical = 8.dp).semantics(mergeDescendants = true) {}) {
+    Column(
+        Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(role = Role.Button, onClickLabel = "Show expenses ${member.name} paid", onClick = onClick)
+            .padding(vertical = 8.dp)
+    ) {
         Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(member.name, style = MaterialTheme.typography.labelLarge, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             Text(formatMoney(spent, currencySymbol), style = MaterialTheme.typography.labelLarge)
             Text(formatShare(spent, total), style = MaterialTheme.typography.bodyMedium, color = p.ink2,
                 textAlign = TextAlign.End, modifier = Modifier.widthIn(min = 44.dp))
+            Icon(Lucide.ChevronRight, contentDescription = null, tint = p.ink2, modifier = Modifier.padding(start = 4.dp).size(16.dp))
         }
         FairProgressBar(if (total > 0) (spent / total).toFloat() else 0f, Modifier.fillMaxWidth())
     }
@@ -445,7 +468,7 @@ internal fun PaymentSheet(
                 {
                     // Back to the full amount owed after a partial edit.
                     TextButton(onClick = { amountText = suggested!!.amount.toAmountInput() }) {
-                        Text("Full", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.palette.ink)
+                        Text("Full", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.palette.action)
                     }
                 }
             } else null,

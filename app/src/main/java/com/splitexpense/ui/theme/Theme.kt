@@ -19,12 +19,14 @@ enum class ThemeMode { SYSTEM, LIGHT, DARK }
 /**
  * The FairShare "Warm paper" theme. Follows the system light/dark setting unless [themeMode]
  * overrides it. [dynamicColor] ("Match wallpaper colours", Android 12+) swaps the paper and ink
- * roles for the wallpaper scheme; money colours are only harmonised, never replaced.
+ * roles for the wallpaper scheme; money colours are only harmonised, never replaced. Otherwise
+ * [accent] (Settings › Appearance) colours actions, tiles and avatars.
  */
 @Composable
 fun FairShareTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     dynamicColor: Boolean = false,
+    accent: AccentColor = AccentColor.DEFAULT,
     content: @Composable () -> Unit
 ) {
     val dark = when (themeMode) {
@@ -42,8 +44,8 @@ fun FairShareTheme(
         Triple(dyn.copy(error = money.owe, errorContainer = money.oweContainer,
             onError = money.oweContainer, onErrorContainer = money.owe), paletteFromDynamic(dyn, dark), money)
     } else {
-        val palette = if (dark) DarkPalette else LightPalette
-        Triple(remember(dark) { schemeFor(palette, baseMoney) }, palette, baseMoney)
+        val palette = remember(dark, accent) { paletteFor(dark, accent) }
+        Triple(remember(dark, accent) { schemeFor(palette, baseMoney) }, palette, baseMoney)
     }
 
     CompositionLocalProvider(

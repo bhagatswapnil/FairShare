@@ -122,8 +122,9 @@ fun FormLabel(text: String, modifier: Modifier = Modifier) {
 /** 26 dp `field` circle with a 12 sp / 700 number (bill item index). */
 @Composable
 fun IndexCircle(number: Int, modifier: Modifier = Modifier) {
-    Box(modifier.size(26.dp).clip(RoundedCornerShape(50)).background(MaterialTheme.palette.field),
+    Box(modifier.size(26.dp).clip(RoundedCornerShape(50)).background(MaterialTheme.palette.actionContainer),
         contentAlignment = androidx.compose.ui.Alignment.Center) {
-        Text("$number", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
+        Text("$number", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.palette.onActionContainer)
     }
 }

@@ -128,7 +128,8 @@ object GeminiService {
         }
 
         Rules:
-        - category must be exactly one of: FOOD, TRAVEL, UTILITIES, ENTERTAINMENT, SHOPPING, HEALTH, OTHER
+        - category must be exactly one of: FOOD, GROCERIES, TRAVEL, STAY, UTILITIES, ENTERTAINMENT, SHOPPING, HEALTH, OTHER
+          (FOOD = restaurants / cafes / takeaway; GROCERIES = supermarket / grocery store; STAY = hotel / homestay / Airbnb / hostel)
         - total is the final grand total actually payable, exactly as printed on the bill
         - date is the bill/invoice date as YYYY-MM-DD, or null if no date is printed
         - items must list every purchased line item AND every adjustment between the subtotal and the

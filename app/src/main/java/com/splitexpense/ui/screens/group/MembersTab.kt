@@ -300,11 +300,12 @@ private fun MemberRow(
                 Modifier.size(44.dp).semantics { contentDescription = "${member.name} has expenses and can't be removed" },
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Lucide.Lock, contentDescription = null, tint = p.ink2, modifier = Modifier.size(22.dp))
+                Icon(Lucide.Lock, contentDescription = null, tint = p.ink2, modifier = Modifier.size(16.dp))
             }
         } else {
             IconButton(onClick = onDeleteRequest, modifier = Modifier.size(44.dp)) {
-                Icon(Lucide.X, contentDescription = "Remove ${member.name}", tint = p.ink2)
+                Icon(Lucide.Trash, contentDescription = "Remove ${member.name}", tint = MaterialTheme.money.owe,
+                    modifier = Modifier.size(16.dp))
             }
         }
     }
