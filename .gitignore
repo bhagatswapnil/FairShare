@@ -72,3 +72,21 @@ fabric.properties
 
 # Dependency lock file (optional: remove if you commit it intentionally)
 # gradle.lockfile
+
+# Native build outputs
+.externalNativeBuild/
+.cxx/
+
+# Local scratch / emulator data (emulator_db_backup holds the Gemini API key)
+.tmp*/
+emulator_db_backup/
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+
+# Design references / screenshots (local only, not shipped)
+screenshots/
+mockups/
+pdf_preview.html
+/ic_launcher_background.xml

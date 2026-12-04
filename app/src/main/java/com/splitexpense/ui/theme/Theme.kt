@@ -1,48 +1,66 @@
 package com.splitexpense.ui.theme
 
-import androidx.compose.material3.*
+import android.os.Build
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.Color
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
+import androidx.compose.ui.platform.LocalContext
 
-private val GraphiteScheme = darkColorScheme(
-    primary              = NeonGreen,
-    onPrimary            = Bg,
-    primaryContainer     = Color(0xFF0D2818),
-    onPrimaryContainer   = NeonGreen,
-    secondary            = AmberAccent,
-    onSecondary          = Bg,
-    secondaryContainer   = Color(0xFF2D1F00),
-    onSecondaryContainer = AmberAccent,
-    tertiary             = Text2,
-    onTertiary           = Bg,
-    tertiaryContainer    = Surface3,
-    onTertiaryContainer  = Text1,
-    error                = NeonRed,
-    onError              = Bg,
-    errorContainer       = Color(0xFF2D0C0C),
-    onErrorContainer     = NeonRed,
-    background           = Bg,
-    onBackground         = Text1,
-    surface              = Surface1,
-    onSurface            = Text1,
-    surfaceVariant       = Surface2,
-    onSurfaceVariant     = Text2,
-    surfaceContainer     = Surface2,
-    surfaceContainerLow  = Surface1,
-    surfaceContainerHigh = Surface3,
-    outline              = Border,
-    outlineVariant       = BorderHi,
-    scrim                = Color(0xCC000000),
-    inverseSurface       = Text1,
-    inverseOnSurface     = Bg,
-    inversePrimary       = Color(0xFF006B30),
-)
+/** Settings › Theme. */
+enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
+/**
+ * The FairShare "Warm paper" theme. Follows the system light/dark setting unless [themeMode]
+ * overrides it. [dynamicColor] ("Match wallpaper colours", Android 12+) swaps the paper and ink
+ * roles for the wallpaper scheme; money colours are only harmonised, never replaced. Otherwise
+ * [accent] (Settings › Appearance) colours actions, tiles and avatars.
+ */
 @Composable
-fun FairShareTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = GraphiteScheme,
-        typography  = AppTypography,
-        content     = content
-    )
+fun FairShareTheme(
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
+    dynamicColor: Boolean = false,
+    accent: AccentColor = AccentColor.DEFAULT,
+    content: @Composable () -> Unit
+) {
+    val dark = when (themeMode) {
+        ThemeMode.SYSTEM -> isSystemInDarkTheme()
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK -> true
+    }
+    val context = LocalContext.current
+    val useDynamic = dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+    val baseMoney = if (dark) DarkMoney else LightMoney
+    val (scheme, palette, money) = if (useDynamic) {
+        val dyn = if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        val money = remember(dyn.primary, dark) { baseMoney.harmonizedWith(dyn.primary) }
+        Triple(dyn.copy(error = money.owe, errorContainer = money.oweContainer,
+            onError = money.oweContainer, onErrorContainer = money.owe), paletteFromDynamic(dyn, dark), money)
+    } else {
+        val palette = remember(dark, accent) { paletteFor(dark, accent) }
+        Triple(remember(dark, accent) { schemeFor(palette, baseMoney) }, palette, baseMoney)
+    }
+
+    CompositionLocalProvider(
+        LocalPalette provides palette,
+        LocalMoneyColors provides money,
+    ) {
+        MaterialTheme(colorScheme = scheme, typography = AppTypography, shapes = AppShapes) {
+            CompositionLocalProvider(
+                // Brand accent for the text cursor and selection handles.
+                LocalTextSelectionColors provides TextSelectionColors(
+                    handleColor = palette.accent, backgroundColor = palette.accent.copy(alpha = 0.3f)
+                ),
+                LocalContentColor provides palette.ink,
+                content = content
+            )
+        }
+    }
 }

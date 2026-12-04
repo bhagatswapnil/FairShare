@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
   <color name="ic_launcher_background">#f0f0dc</color>
+  <!-- Window behind Compose (matches colorScheme.background); night variant in values-night -->
+  <color name="window_background">#F3F2F2</color>
 </resources>

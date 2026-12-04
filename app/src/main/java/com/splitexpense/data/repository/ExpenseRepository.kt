@@ -5,10 +5,32 @@ import com.splitexpense.data.db.AppDatabase
 import com.splitexpense.data.db.entity.*
 import com.splitexpense.data.model.DebtTransaction
 import com.splitexpense.data.model.MemberBalance
-import kotlin.math.round
+import com.splitexpense.data.model.ItemSplitSpec
+import com.splitexpense.data.model.centsToAmount
+import com.splitexpense.data.model.mergeBalancesByAccount
+import com.splitexpense.data.model.reconcileToTotal
+import com.splitexpense.data.model.splitItemsIntoCents
+import com.splitexpense.data.model.toCents
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import com.splitexpense.data.db.entity.ItemSplitMode
 import java.util.UUID
+
+/** Describes one line item from a scanned bill for use with [addExpenseWithItems]. */
+data class BillItemData(
+    /** Stable row ID — preserved from the DB for existing items, fresh UUID for new ones. */
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    /** Always the **total** cost for this item (unit × qty for QUANTITY mode). */
+    val amount: Double,
+    /** Member IDs — used only when [splitMode] is EQUAL. Empty = all [allMemberIds]. */
+    val assignedMemberIds: List<String>,
+    val splitMode: ItemSplitMode = ItemSplitMode.EQUAL,
+    /** For PERCENTAGE: memberId→percentage (sum≈100). For QUANTITY: memberId→unit count. */
+    val memberWeights: Map<String, Double> = emptyMap(),
+    /** Tax / fee / discount / round-off line — persisted as `expense_items.is_adjustment`. */
+    val isAdjustment: Boolean = false
+)
 
 class ExpenseRepository(private val db: AppDatabase) {
 
@@ -33,13 +55,14 @@ class ExpenseRepository(private val db: AppDatabase) {
         db.settlementDao().getGroupSettledAmounts()
             .map { list -> list.associate { it.groupId to it.settled } }
 
-    suspend fun createGroup(name: String, description: String, emoji: String) {
+    suspend fun createGroup(name: String, description: String, emoji: String, currencyCode: String = "INR") {
         db.groupDao().insertGroup(
             Group(
-                id          = UUID.randomUUID().toString(),
-                name        = name,
-                description = description,
-                emoji       = emoji
+                id           = UUID.randomUUID().toString(),
+                name         = name,
+                description  = description,
+                emoji        = emoji,
+                currencyCode = currencyCode
             )
         )
     }
@@ -68,7 +91,48 @@ class ExpenseRepository(private val db: AppDatabase) {
         )
     }
 
-    suspend fun deleteMember(member: Member) = db.memberDao().deleteMember(member)
+    /** Deletes the member; dissolves their linked account if fewer than two members would remain. */
+    suspend fun deleteMember(member: Member) {
+        db.withTransaction {
+            db.memberDao().deleteMember(member)
+            val accountId = member.accountId ?: return@withTransaction
+            val remaining = db.memberDao().getMembersInAccount(accountId)
+            if (remaining.size < 2) {
+                db.memberDao().setAccountId(remaining.map { it.id }, null)
+                db.memberAccountDao().getAccountById(accountId)?.let { db.memberAccountDao().deleteAccount(it) }
+            }
+        }
+    }
+
+    // ─── Linked accounts ───────────────────────────────────────────────────────
+
+    fun getAccountsForGroup(groupId: String): Flow<List<MemberAccount>> =
+        db.memberAccountDao().getAccountsForGroup(groupId)
+
+    /** Links [memberIds] (≥ 2) into a new named account that settles up as one party. */
+    suspend fun linkMembers(groupId: String, name: String, memberIds: List<String>) {
+        require(memberIds.size >= 2) { "An account needs at least two members" }
+        require(name.isNotBlank()) { "Account name is required" }
+        val account = MemberAccount(UUID.randomUUID().toString(), groupId, name.trim())
+        db.withTransaction {
+            db.memberAccountDao().insertAccount(account)
+            db.memberDao().setAccountId(memberIds, account.id)
+        }
+    }
+
+    suspend fun renameAccount(account: MemberAccount, newName: String) {
+        require(newName.isNotBlank()) { "Account name is required" }
+        db.memberAccountDao().updateAccount(account.copy(name = newName.trim()))
+    }
+
+    /** Returns every linked member to solo and removes the account row. */
+    suspend fun unlinkAccount(account: MemberAccount) {
+        db.withTransaction {
+            val ids = db.memberDao().getMembersInAccount(account.id).map { it.id }
+            db.memberDao().setAccountId(ids, null)
+            db.memberAccountDao().deleteAccount(account)
+        }
+    }
 
     // ─── Expenses ──────────────────────────────────────────────────────────────
 
@@ -78,9 +142,11 @@ class ExpenseRepository(private val db: AppDatabase) {
     /** All expenses across all groups — for home-screen pending calculation. */
     fun getAllExpenses(): Flow<List<Expense>> = db.expenseDao().getAllExpenses()
 
-    fun getTotalForGroup(groupId: String): Flow<Double> =
-        db.expenseDao().getTotalForGroup(groupId)
-
+    /**
+     * [splits] are (memberId, amount) pairs that should already sum to [amount] in whole cents
+     * (see [com.splitexpense.data.model.splitEvenly] / [com.splitexpense.data.model.allocateByWeight]).
+     * Rounding drift of up to one cent per split is reconciled; anything larger throws.
+     */
     suspend fun addExpense(
         groupId: String,
         description: String,
@@ -88,54 +154,42 @@ class ExpenseRepository(private val db: AppDatabase) {
         paidById: String,
         category: Category,
         splitType: SplitType,
-        splits: List<Pair<String, Double>>
+        splits: List<Pair<String, Double>>,
+        date: Long = System.currentTimeMillis()
     ) {
         val expenseId = UUID.randomUUID().toString()
+        val amountCents = amount.toCents()
+        val splitRows = standardSplitRows(expenseId, amountCents, splitType, splits)
         db.withTransaction {
             db.expenseDao().insertExpense(
                 Expense(
                     id          = expenseId,
                     groupId     = groupId,
                     description = description,
-                    amount      = amount,
+                    amount      = amountCents.centsToAmount(),
                     paidById    = paidById,
                     category    = category,
-                    splitType   = splitType
+                    splitType   = splitType,
+                    date        = date
                 )
             )
-            db.expenseSplitDao().insertSplits(
-                splits.map { (memberId, splitAmount) ->
-                    val rounded = round(splitAmount * 100).toDouble() / 100.0
-                    ExpenseSplit(
-                        id         = UUID.randomUUID().toString(),
-                        expenseId  = expenseId,
-                        memberId   = memberId,
-                        amount     = rounded,
-                        percentage = if (splitType == SplitType.PERCENTAGE) rounded / amount * 100 else 0.0
-                    )
-                }
-            )
+            db.expenseSplitDao().insertSplits(splitRows)
         }
     }
 
     suspend fun getExpenseById(id: String): Expense? = db.expenseDao().getExpenseById(id)
 
     suspend fun updateExpense(expense: Expense, splits: List<Pair<String, Double>>) {
+        val amountCents = expense.amount.toCents()
+        val splitRows = standardSplitRows(expense.id, amountCents, expense.splitType, splits)
         db.withTransaction {
-            db.expenseDao().updateExpense(expense)
+            // Always save with isItemised = false on the standard path so that
+            // converting an itemised expense back to a regular one is fully clean.
+            db.expenseDao().updateExpense(expense.copy(amount = amountCents.centsToAmount(), isItemised = false))
             db.expenseSplitDao().deleteSplitsForExpense(expense.id)
-            db.expenseSplitDao().insertSplits(
-                splits.map { (memberId, splitAmount) ->
-                    val rounded = round(splitAmount * 100).toDouble() / 100.0
-                    ExpenseSplit(
-                        id         = UUID.randomUUID().toString(),
-                        expenseId  = expense.id,
-                        memberId   = memberId,
-                        amount     = rounded,
-                        percentage = if (expense.splitType == SplitType.PERCENTAGE) rounded / expense.amount * 100 else 0.0
-                    )
-                }
-            )
+            db.expenseSplitDao().insertSplits(splitRows)
+            // Remove any leftover items from a previous itemised state.
+            db.expenseItemDao().deleteItemsForExpense(expense.id)
         }
     }
 
@@ -144,6 +198,96 @@ class ExpenseRepository(private val db: AppDatabase) {
         db.withTransaction {
             db.expenseSplitDao().deleteSplitsForExpense(expense.id)
             db.expenseDao().deleteExpense(expense)
+        }
+    }
+
+    // ─── Expense Items ─────────────────────────────────────────────────────────
+
+    fun getItemsForGroup(groupId: String): Flow<List<ExpenseItem>> =
+        db.expenseItemDao().getItemsForGroup(groupId)
+
+    suspend fun getItemsForExpenseOnce(expenseId: String): List<ExpenseItem> =
+        db.expenseItemDao().getItemsForExpenseOnce(expenseId)
+
+    fun getItemSharesForGroup(groupId: String): Flow<List<ExpenseItemShare>> =
+        db.expenseItemShareDao().getSharesForGroup(groupId)
+
+    suspend fun getItemSharesForGroupOnce(groupId: String): List<ExpenseItemShare> =
+        db.expenseItemShareDao().getSharesForGroupOnce(groupId)
+
+    suspend fun getItemSharesForExpenseOnce(expenseId: String): List<ExpenseItemShare> =
+        db.expenseItemShareDao().getSharesForExpenseOnce(expenseId)
+
+    suspend fun getItemsForGroupOnce(groupId: String): List<ExpenseItem> =
+        db.expenseItemDao().getItemsForGroupOnce(groupId)
+
+    /**
+     * Creates an expense with itemized line items (from bill scanning).
+     * Splits are derived from item assignments; items are stored for display.
+     */
+    suspend fun addExpenseWithItems(
+        groupId: String,
+        description: String,
+        paidById: String,
+        category: Category,
+        items: List<BillItemData>,
+        allMemberIds: List<String>,
+        date: Long = System.currentTimeMillis()
+    ) {
+        val expenseId = UUID.randomUUID().toString()
+        // Item amounts are rounded to cents, then the item total is split into whole cents per member
+        // that add up to it exactly (shares accumulated unrounded, rounded once per member).
+        val split = splitItemsIntoCents(items.map { it.toSplitSpec() }, allMemberIds)
+
+        db.withTransaction {
+            db.expenseDao().insertExpense(
+                Expense(
+                    id          = expenseId,
+                    groupId     = groupId,
+                    description = description,
+                    amount      = split.totalCents.centsToAmount(),
+                    paidById    = paidById,
+                    category    = category,
+                    splitType   = SplitType.AMOUNT,
+                    isItemised  = true,
+                    date        = date
+                )
+            )
+            db.expenseSplitDao().insertSplits(itemisedSplitRows(expenseId, split.memberCents))
+            db.expenseItemDao().insertItems(items.map { it.toEntity(expenseId) })
+            db.expenseItemShareDao().insertShares(items.flatMap { it.toShares(allMemberIds) })
+        }
+    }
+
+    /**
+     * Updates an existing expense that has (or is being given) itemized line items.
+     * Recalculates splits from item assignments and applies minimal item changes in one transaction:
+     *  - Only [deletedItemIds] are removed from the DB (items the user explicitly removed).
+     *  - All current [items] are upserted (REPLACE) — new rows are inserted, existing rows
+     *    are updated in-place, and unchanged rows are rewritten with the same values.
+     * This avoids the wipe-and-re-insert anti-pattern that would discard unmodified rows.
+     */
+    suspend fun updateExpenseWithItems(
+        expense: Expense,
+        items: List<BillItemData>,
+        deletedItemIds: List<String>,
+        allMemberIds: List<String>
+    ) {
+        val split = splitItemsIntoCents(items.map { it.toSplitSpec() }, allMemberIds)
+
+        db.withTransaction {
+            db.expenseDao().updateExpense(
+                expense.copy(amount = split.totalCents.centsToAmount(), splitType = SplitType.AMOUNT, isItemised = true)
+            )
+            db.expenseSplitDao().deleteSplitsForExpense(expense.id)
+            db.expenseSplitDao().insertSplits(itemisedSplitRows(expense.id, split.memberCents))
+            if (deletedItemIds.isNotEmpty()) {
+                db.expenseItemDao().deleteItemsByIds(deletedItemIds)
+            }
+            db.expenseItemDao().insertItems(items.map { it.toEntity(expense.id) })
+            // Shares are rewritten wholesale (cheap, and an item's member list may have shrunk).
+            db.expenseItemShareDao().deleteSharesForExpense(expense.id)
+            db.expenseItemShareDao().insertShares(items.flatMap { it.toShares(allMemberIds) })
         }
     }
 
@@ -157,9 +301,6 @@ class ExpenseRepository(private val db: AppDatabase) {
 
     suspend fun getSplitsForGroupOnce(groupId: String): List<ExpenseSplit> =
         db.expenseSplitDao().getSplitsForGroupOnce(groupId)
-
-    fun getSplitsForExpense(expenseId: String): Flow<List<ExpenseSplit>> =
-        db.expenseSplitDao().getSplitsForExpense(expenseId)
 
     suspend fun getSplitsForExpenseOnce(expenseId: String): List<ExpenseSplit> =
         db.expenseSplitDao().getSplitsForExpenseOnce(expenseId)
@@ -178,7 +319,8 @@ class ExpenseRepository(private val db: AppDatabase) {
         toId: String,
         fromName: String,
         toName: String,
-        amount: Double
+        amount: Double,
+        date: Long = System.currentTimeMillis()
     ) {
         db.settlementDao().insertSettlement(
             Settlement(
@@ -188,7 +330,8 @@ class ExpenseRepository(private val db: AppDatabase) {
                 toId     = toId,
                 fromName = fromName,
                 toName   = toName,
-                amount   = amount
+                amount   = amount.toCents().centsToAmount(),
+                date     = date
             )
         )
     }
@@ -198,70 +341,20 @@ class ExpenseRepository(private val db: AppDatabase) {
 
     // ─── Balance helpers ───────────────────────────────────────────────────────
 
-    /**
-     * Computes the net balance for every member in the group.
-     *
-     *   net = amount_paid_by_member − amount_owed_by_member
-     *       + amount_settled_out (member paid someone) − amount_settled_in (member received)
-     *
-     * Positive net  → this member is owed money.
-     * Negative net  → this member owes money.
-     *
-     * @param settlements Pass the group's settlement list to factor in recorded payments.
-     *                    Defaults to empty (original balance with no settlements).
-     */
+    // Implementations live in data/model/BalanceMath.kt as pure functions (unit-testable).
+
+    /** Per-member net balances. See [com.splitexpense.data.model.calculateBalances]. */
     fun calculateBalances(
         members: List<Member>,
         expenses: List<Expense>,
         splits: List<ExpenseSplit>,
         settlements: List<Settlement> = emptyList()
-    ): List<MemberBalance> {
-        val net = members.associate { it.id to 0.0 }.toMutableMap()
+    ): List<MemberBalance> =
+        com.splitexpense.data.model.calculateBalances(members, expenses, splits, settlements)
 
-        // Only credit/debit members that still exist; orphaned IDs (deleted members) are ignored
-        // so that their phantom entries don't corrupt the balances of surviving members.
-        expenses.forEach { e ->
-            if (e.paidById in net) net[e.paidById] = net.getValue(e.paidById) + e.amount
-        }
-        splits.forEach { s ->
-            if (s.memberId in net) net[s.memberId] = net.getValue(s.memberId) - s.amount
-        }
-        settlements.forEach { s ->
-            if (s.fromId in net) net[s.fromId] = net.getValue(s.fromId) + s.amount
-            if (s.toId   in net) net[s.toId]   = net.getValue(s.toId)   - s.amount
-        }
-
-        return members.map { m ->
-            MemberBalance(m.id, m.name, m.avatarColor, net[m.id] ?: 0.0)
-        }
-    }
-
-    fun simplifyDebts(balances: List<MemberBalance>): List<DebtTransaction> {
-        val net = balances.map { it.memberId to it.netBalance }.toMutableList()
-        val memberName = balances.associate { it.memberId to it.memberName }
-        val transactions = mutableListOf<DebtTransaction>()
-
-        repeat(net.size * net.size) {
-            val creditor = net.maxByOrNull { it.second } ?: return transactions
-            val debtor   = net.minByOrNull { it.second } ?: return transactions
-            if (creditor.second < 0.01 || debtor.second > -0.01) return transactions
-
-            val amount = minOf(creditor.second, -debtor.second)
-            transactions += DebtTransaction(
-                debtor.first,
-                memberName[debtor.first]   ?: "",
-                creditor.first,
-                memberName[creditor.first] ?: "",
-                amount
-            )
-
-            val ci = net.indexOfFirst { it.first == creditor.first }
-            val di = net.indexOfFirst { it.first == debtor.first }
-            net[ci] = creditor.first to creditor.second - amount
-            net[di] = debtor.first  to debtor.second  + amount
-        }
-        return transactions
-    }
+    /** Pass account-merged balances so linked members settle as one party. */
+    fun simplifyDebts(balances: List<MemberBalance>): List<DebtTransaction> =
+        com.splitexpense.data.model.simplifyDebts(balances)
 
     fun categorySpending(
         expenses: List<Expense>,
@@ -279,33 +372,89 @@ class ExpenseRepository(private val db: AppDatabase) {
         }
     }
 
-    // ─── Home-screen pending helper ────────────────────────────────────────────
+    // ─── Home-screen balances helper ───────────────────────────────────────────
 
     /**
-     * Computes per-group pending (sum of positive net balances) from raw lists.
-     * Used by HomeViewModel so it can reuse the already-observed data flows
-     * without an extra SQL query.
+     * Account-merged balances for every group, from raw lists — lets HomeViewModel derive each
+     * group's pending total and the user's own balance from the flows it already observes.
+     * Linked members are folded first, so debts inside an account don't count as pending.
      */
-    fun computePendingPerGroup(
+    fun mergedBalancesPerGroup(
         groups: List<Group>,
         allMembers: List<Member>,
         allExpenses: List<Expense>,
         allSplits: List<ExpenseSplit>,
         allSettlements: Map<String, List<Settlement>>   // groupId → settlements
-    ): Map<String, Double> {
+    ): Map<String, List<MemberBalance>> {
         val membersByGroup  = allMembers.groupBy  { it.groupId }
         val expensesByGroup = allExpenses.groupBy { it.groupId }
+        val expenseGroup    = allExpenses.associate { it.id to it.groupId }
+        val splitsByGroup   = allSplits.groupBy { expenseGroup[it.expenseId] }
 
         return groups.associate { group ->
-            val gMembers     = membersByGroup[group.id]  ?: emptyList()
-            val gExpenses    = expensesByGroup[group.id] ?: emptyList()
-            val gExpenseIds  = gExpenses.map { it.id }.toSet()
-            val gSplits      = allSplits.filter { it.expenseId in gExpenseIds }
-            val gSettlements = allSettlements[group.id]  ?: emptyList()
-
-            val balances = calculateBalances(gMembers, gExpenses, gSplits, gSettlements)
-            val pending  = balances.filter { it.netBalance > 0.01 }.sumOf { it.netBalance }
-            group.id to pending
+            val gMembers = membersByGroup[group.id] ?: emptyList()
+            group.id to mergeBalancesByAccount(
+                gMembers,
+                calculateBalances(
+                    gMembers,
+                    expensesByGroup[group.id] ?: emptyList(),
+                    splitsByGroup[group.id] ?: emptyList(),
+                    allSettlements[group.id] ?: emptyList()
+                )
+            )
         }
     }
+
+    // ─── Item split helpers ────────────────────────────────────────────────────
+
+    /** Expense-split rows for the standard path: amounts reconciled to sum exactly to [amountCents]. */
+    private fun standardSplitRows(
+        expenseId: String,
+        amountCents: Long,
+        splitType: SplitType,
+        splits: List<Pair<String, Double>>
+    ): List<ExpenseSplit> {
+        val cents = reconcileToTotal(amountCents, splits.associate { (id, amt) -> id to amt.toCents() })
+        return cents.map { (memberId, c) ->
+            ExpenseSplit(
+                id         = UUID.randomUUID().toString(),
+                expenseId  = expenseId,
+                memberId   = memberId,
+                amount     = c.centsToAmount(),
+                percentage = if (splitType == SplitType.PERCENTAGE && amountCents != 0L) c * 100.0 / amountCents else 0.0
+            )
+        }
+    }
+
+    private fun itemisedSplitRows(expenseId: String, memberCents: Map<String, Long>): List<ExpenseSplit> =
+        memberCents.map { (memberId, c) ->
+            ExpenseSplit(
+                id        = UUID.randomUUID().toString(),
+                expenseId = expenseId,
+                memberId  = memberId,
+                amount    = c.centsToAmount()
+            )
+        }
+
+    private fun BillItemData.toSplitSpec() =
+        ItemSplitSpec(name, amount.toCents(), splitMode, assignedMemberIds.toSet(), memberWeights)
+
+    private fun BillItemData.toEntity(expenseId: String) = ExpenseItem(
+        id           = id,
+        expenseId    = expenseId,
+        name         = name,
+        amount       = amount.toCents().centsToAmount(),
+        splitMode    = splitMode.name,
+        isAdjustment = isAdjustment
+    )
+
+    /**
+     * Share rows for this item: EQUAL → weight 1.0 for each assignee (empty = everyone, resolved here
+     * so stored lists are always explicit); PERCENTAGE / QUANTITY → the positive weights.
+     */
+    private fun BillItemData.toShares(allMemberIds: List<String>): List<ExpenseItemShare> =
+        when (splitMode) {
+            ItemSplitMode.EQUAL -> assignedMemberIds.ifEmpty { allMemberIds }.distinct().map { ExpenseItemShare(id, it, 1.0) }
+            else -> memberWeights.filterValues { it > 0 }.map { (memberId, w) -> ExpenseItemShare(id, memberId, w) }
+        }
 }

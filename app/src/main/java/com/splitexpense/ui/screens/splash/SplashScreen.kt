@@ -2,24 +2,10 @@ package com.splitexpense.ui.screens.splash
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.ui.res.colorResource
-import androidx.compose.ui.res.painterResource
-import com.splitexpense.R
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -28,228 +14,142 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import com.splitexpense.SplitExpenseApplication
+import com.splitexpense.ui.theme.Archivo
+import com.splitexpense.ui.theme.palette
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 
-private val SplashBg     = Color(0xFF0D0D0D)
-private val SplashBorder = Color(0xFF2E2E2E)
-private val SplashText   = Color(0xFFF2F2F2)
-private val SplashText3  = Color(0xFF5A5A5A)
-// Icon cream — matches ic_launcher_background.xml
-private val IconBg       = Color(0xFFF2E8DE)
+/** The ring's sweep, then how long the finished splash holds before Home (≈ 1.8 s in all). */
+private const val SWEEP_MS = 1100
+private const val HOLD_MS = 700L
 
-// Gradient endpoints — same as vector drawable
-private val GradStart = Color(0xFFFF8040)   // warm orange (top-left)
-private val GradEnd   = Color(0xFFFF3070)   // hot pink   (bottom-right)
-
+/**
+ * A1 — paper background, brand stack in the bottom-left: 96 dp accent tile with "F", the
+ * "Fair**Share**" wordmark, the tagline and three feature pills. Above it, filling the otherwise
+ * empty top, a decorative split ring ([SplitMotif]) that sweeps in — the only animation; the brand
+ * stack is there from the first frame. Leaves once the database is open (first read of the groups
+ * table) and the ring has swept in ([SWEEP_MS]) and held for [HOLD_MS].
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SplashScreen(onComplete: () -> Unit) {
-
-    val logoScale  = remember { Animatable(0.25f) }
-    val logoAlpha  = remember { Animatable(0f) }
-    val textAlpha  = remember { Animatable(0f) }
-    val textOffset = remember { Animatable(32f) }
-    val tagAlpha   = remember { Animatable(0f) }
-    val dotsAlpha  = remember { Animatable(0f) }
+    val context = LocalContext.current
+    // The brand stack is drawn fully on the first frame (no fade-in: start-up already shows blank
+    // paper); only the ring animates.
+    val sweep = remember { Animatable(0f) }
 
     LaunchedEffect(Unit) {
-        launch { logoAlpha.animateTo(1f, tween(350)) }
-        launch {
-            logoScale.animateTo(
-                1f,
-                spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow)
-            )
+        val app = context.applicationContext as SplitExpenseApplication
+        val dbReady = async { runCatching { app.repository.getAllGroups().first() } }
+        val shown = async {
+            sweep.animateTo(1f, tween(SWEEP_MS, easing = FastOutSlowInEasing))
+            delay(HOLD_MS)
         }
-        delay(300)
-        launch { textAlpha.animateTo(1f, tween(450, easing = FastOutSlowInEasing)) }
-        launch { textOffset.animateTo(0f, tween(450, easing = FastOutSlowInEasing)) }
-        delay(200)
-        launch { tagAlpha.animateTo(1f, tween(400)) }
-        delay(200)
-        launch { dotsAlpha.animateTo(1f, tween(300)) }
-        delay(1400)
+        dbReady.await()
+        shown.await()
         onComplete()
     }
 
-    Box(
-        modifier = Modifier.fillMaxSize().background(SplashBg),
-        contentAlignment = Alignment.Center
-    ) {
-        // Subtle grid
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val step = 32.dp.toPx()
-            val gridColor = SplashBorder.copy(alpha = 0.4f)
-            var x = 0f
-            while (x <= size.width) {
-                drawLine(gridColor, Offset(x, 0f), Offset(x, size.height), 0.5f)
-                x += step
-            }
-            var y = 0f
-            while (y <= size.height) {
-                drawLine(gridColor, Offset(0f, y), Offset(size.width, y), 0.5f)
-                y += step
-            }
-        }
-
+    val p = MaterialTheme.palette
+    Column(Modifier.fillMaxSize().background(p.bg).systemBarsPadding()) {
+        // The free space above the brand stack: the ring sizes itself to it, so short screens get a
+        // smaller ring instead of an overlap.
+        SplitMotif(sweep.value, Modifier.weight(1f).fillMaxWidth())
         Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-            modifier = Modifier.padding(horizontal = 32.dp)
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 24.dp, end = 24.dp, bottom = 64.dp)
+                .semantics(mergeDescendants = true) { contentDescription = "FairShare. Split bills. Not friendships." },
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Logo tile — cream background matches launcher icon
             Box(
-                modifier = Modifier
-                    .size(110.dp)
-                    .scale(logoScale.value)
-                    .alpha(logoAlpha.value)
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(colorResource(id = R.color.ic_launcher_background)),
+                Modifier.size(96.dp).clip(RoundedCornerShape(28.dp)).background(p.accent),
                 contentAlignment = Alignment.Center
             ) {
-                Image(
-                    painter = painterResource(id = R.mipmap.ic_launcher_foreground),
-                    contentDescription = "App Icon",
-                    modifier = Modifier.fillMaxSize()
-                )
+                Text("F", color = Color(0xFFF3F2F2), fontFamily = Archivo, fontWeight = FontWeight.ExtraBold, fontSize = 52.sp)
             }
-
-            Spacer(Modifier.height(36.dp))
-
             Text(
-                text          = "FairShare",
-                fontSize      = 42.sp,
-                fontWeight    = FontWeight.Bold,
-                color         = SplashText,
-                letterSpacing = (-1).sp,
-                textAlign     = TextAlign.Center,
-                modifier      = Modifier
-                    .alpha(textAlpha.value)
-                    .padding(bottom = (textOffset.value * 0.5f).dp)
+                buildAnnotatedString {
+                    append("Fair")
+                    withStyle(SpanStyle(color = p.accent)) { append("Share") }
+                },
+                style = TextStyle(fontFamily = Archivo, fontWeight = FontWeight.ExtraBold, fontSize = 44.sp,
+                    lineHeight = 44.sp, letterSpacing = (-0.03).em),
+                color = p.ink
             )
-
-            Spacer(Modifier.height(10.dp))
-
-            Text(
-                text       = "Split bills. Not friendships.",
-                fontSize   = 15.sp,
-                fontWeight = FontWeight.Medium,
-                color      = SplashText.copy(alpha = 0.75f),
-                textAlign  = TextAlign.Center,
-                modifier   = Modifier.alpha(tagAlpha.value)
-            )
-        }
-
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 56.dp)
-                .alpha(dotsAlpha.value),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            FeaturePills()
-        }
-    }
-}
-
-@Composable
-private fun FeaturePills() {
-    val pills = listOf("Fair splits", "Settle up", "PDF export")
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        pills.forEach { label ->
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color(0xFF1C1C1C))
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-            ) {
-                Text(
-                    text          = label,
-                    fontSize      = 10.sp,
-                    color         = SplashText3,
-                    fontWeight    = FontWeight.Normal,
-                    letterSpacing = 0.5.sp
-                )
+            Text("Split bills. Not friendships.", style = TextStyle(fontFamily = Archivo, fontSize = 17.sp, lineHeight = 24.sp), color = p.ink2)
+            FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("Fair splits", "Settle up", "PDF export").forEach {
+                    Text(
+                        it,
+                        style = TextStyle(fontFamily = Archivo, fontWeight = FontWeight.Medium, fontSize = 13.sp, lineHeight = 18.sp),
+                        color = p.ink,
+                        modifier = Modifier.clip(RoundedCornerShape(50)).background(p.field).padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
             }
         }
     }
 }
 
-// ── Donut icon canvas — mirrors ic_launcher_foreground.xml exactly ────────────
-// Same segment angles, same gradient (#FF8040 → #FF3070, top-left → bottom-right)
+/**
+ * Decorative "split" ring, like the app's category donut: four slices (38 / 27 / 20 / 15 %) in
+ * accent, ink, faded accent and chip, separated by small gaps, bleeding off the right edge.
+ * [progress] 0→1 sweeps clockwise round the ring from 12 o'clock, filling the slices one after
+ * another. Purely decorative (no semantics).
+ */
 @Composable
-private fun DonutIconCanvas(modifier: Modifier) {
-    Canvas(modifier = modifier) {
-        val cx     = size.width  / 2f
-        val cy     = size.height / 2f
-        val outerR = size.minDimension * 0.43f
-        val innerR = outerR * 0.555f
-        val midR   = (outerR + innerR) / 2f
-        val ringW  = outerR - innerR
-
-        // Gradient brush — same proportional coordinates as the VD
-        val brush = Brush.linearGradient(
-            colors = listOf(GradStart, GradEnd),
-            start  = Offset(0f, 0f),
-            end    = Offset(size.width, size.height)
-        )
-
-        val arcStyle = Stroke(width = ringW, cap = StrokeCap.Butt)
-        val arcTL    = Offset(cx - midR, cy - midR)
-        val arcSize  = Size(midR * 2f, midR * 2f)
-
-        // Seg 1: 315° → 134°  (179°, large right arc)
-        drawArc(brush = brush, startAngle = 315f, sweepAngle = 179f,
-            useCenter = false, topLeft = arcTL, size = arcSize, style = arcStyle)
-        // Seg 2: 144° → 224°  (80°, bottom-left)
-        drawArc(brush = brush, startAngle = 144f, sweepAngle = 80f,
-            useCenter = false, topLeft = arcTL, size = arcSize, style = arcStyle)
-        // Seg 3: 234° → 269°  (35°, left)
-        drawArc(brush = brush, startAngle = 234f, sweepAngle = 35f,
-            useCenter = false, topLeft = arcTL, size = arcSize, style = arcStyle)
-        // Seg 4: 279° → 305°  (26°, top-left, small)
-        drawArc(brush = brush, startAngle = 279f, sweepAngle = 26f,
-            useCenter = false, topLeft = arcTL, size = arcSize, style = arcStyle)
-
-        // Hole — cream matching the tile background
-        drawCircle(color = IconBg, radius = innerR, center = Offset(cx, cy))
-
-        // ₹ symbol with the same gradient via NativeCanvas LinearGradient shader
-        val symPx = innerR * 1.1f
-        drawIntoCanvas { canvas ->
-            val paint = android.graphics.Paint().apply {
-                isAntiAlias = true
-                textSize    = symPx
-                textAlign   = android.graphics.Paint.Align.CENTER
-                typeface    = android.graphics.Typeface.DEFAULT_BOLD
-                shader      = android.graphics.LinearGradient(
-                    cx, cy - symPx * 0.5f,
-                    cx, cy + symPx * 0.5f,
-                    intArrayOf(GradStart.toArgb(), GradEnd.toArgb()),
-                    null,
-                    android.graphics.Shader.TileMode.CLAMP
-                )
-            }
-            canvas.nativeCanvas.drawText("₹", cx, cy + symPx * 0.36f, paint)
+private fun SplitMotif(progress: Float, modifier: Modifier) {
+    val p = MaterialTheme.palette
+    val slices = listOf(
+        0.38f to p.accent,
+        0.27f to p.ink,
+        0.20f to p.accent.copy(alpha = 0.4f),
+        0.15f to p.chip,
+    )
+    Canvas(modifier) {
+        val r = minOf(size.width * 0.62f, size.height * 0.46f)
+        if (r <= 0f) return@Canvas
+        val ring = r * 0.42f
+        val arcR = r - ring / 2f
+        val center = Offset(size.width - r * 0.38f, size.height * 0.52f)
+        val gap = 4f
+        val drawn = 360f * progress   // how far round the ring the sweep has reached
+        var start = -90f
+        var offset = 0f
+        for ((share, color) in slices) {
+            val full = 360f * share
+            val sweepAngle = (minOf(drawn - offset, full) - gap).coerceAtLeast(0f)
+            offset += full
+            if (sweepAngle <= 0f) { start += full; continue }
+            drawArc(
+                color = color,
+                startAngle = start + gap / 2f,
+                sweepAngle = sweepAngle,
+                useCenter = false,
+                topLeft = center - Offset(arcR, arcR),
+                size = Size(arcR * 2f, arcR * 2f),
+                style = Stroke(width = ring)
+            )
+            start += full
         }
     }
 }

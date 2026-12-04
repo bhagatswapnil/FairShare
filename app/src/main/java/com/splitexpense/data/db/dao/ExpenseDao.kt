@@ -21,15 +21,16 @@ interface ExpenseDao {
     @Delete
     suspend fun deleteExpense(expense: Expense)
 
-    @Query("SELECT COALESCE(SUM(amount), 0.0) FROM expenses WHERE groupId = :groupId")
-    fun getTotalForGroup(groupId: String): Flow<Double>
-
     @Query("SELECT groupId, COALESCE(SUM(amount), 0.0) AS total FROM expenses GROUP BY groupId")
     fun getGroupExpenseTotals(): Flow<List<GroupExpenseTotal>>
 
     /** All expenses across every group — used by the home screen for pending calculation. */
     @Query("SELECT * FROM expenses")
     fun getAllExpenses(): Flow<List<Expense>>
+
+    /** One-shot read of every expense — used by [com.splitexpense.util.BackupManager]. */
+    @Query("SELECT * FROM expenses")
+    suspend fun getAllExpensesOnce(): List<Expense>
 }
 
 /** Projection used by [getGroupExpenseTotals]. */

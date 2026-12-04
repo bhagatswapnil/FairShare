@@ -1,78 +1,96 @@
 package com.splitexpense.ui.screens.group
 
 import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.splitexpense.data.db.entity.Category
-import com.splitexpense.data.db.entity.Expense
-import com.splitexpense.data.db.entity.Member
-import com.splitexpense.data.db.entity.Settlement
-import com.splitexpense.data.model.DebtTransaction
-import com.splitexpense.data.model.MemberBalance
-import com.splitexpense.ui.components.CategoryChart
-import com.splitexpense.ui.components.ChartEntry
-import com.splitexpense.ui.components.HorizontalBarChart
-import com.splitexpense.ui.screens.home.darkFieldColors
+import com.splitexpense.data.model.formatMoney
+import com.splitexpense.ui.components.*
 import com.splitexpense.ui.theme.*
-import com.splitexpense.util.color
-import com.splitexpense.util.displayName
-import com.splitexpense.util.formatCurrency
-import com.splitexpense.util.icon
 import com.splitexpense.util.nameToAvatarColor
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.*
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * Group shell (C1–C6): a top bar that shows the small "🏖️ Goa Trip" title once the Expenses
+ * header has scrolled away (and always on the other tabs), the four tabs in a HorizontalPager kept
+ * in sync with the bottom navigation, the "Add expense" FAB menu over a scrim, the group menu, and
+ * the sheets / confirmations. The payment sheet lives here so the Expenses balance card and the
+ * Balances tab can both open it.
+ */
 @Composable
 fun GroupScreen(
     groupId: String,
     onBack: () -> Unit,
     onAddExpense: () -> Unit,
+    onScanBill: () -> Unit = {},
     onEditExpense: (String) -> Unit = {},
     viewModel: GroupViewModel = viewModel(factory = GroupViewModel.factory(groupId))
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    // The single app-wide currency (AppSettingsManager), not this group's vestigial field.
+    val currencySymbol = state.currencySymbol
     val context = LocalContext.current
-    val tabs = listOf("Expenses", "Members", "Balances", "Charts")
-    val pagerState = rememberPagerState(pageCount = { tabs.size })
-    val coroutineScope = rememberCoroutineScope()
-    var showAddMemberDialog by remember { mutableStateOf(false) }
-    var showEditGroupDialog by remember { mutableStateOf(false) }
-    var deleteExpenseTarget by remember { mutableStateOf<Expense?>(null) }
-    var showOverflow by remember { mutableStateOf(false) }
-    var showDeleteGroupDialog by remember { mutableStateOf(false) }
+    val p = MaterialTheme.palette
+    val pagerState = rememberPagerState(pageCount = { 4 })
+    val expensesList = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
 
-    // Navigate back after the group has been deleted from the DB
-    LaunchedEffect(state.groupDeleted) {
-        if (state.groupDeleted) onBack()
-    }
+    // Saveable so open dialogs / sheets survive rotation. Targets are kept as ids (looked up in live
+    // state) because entities can't go in a Bundle — and if the row disappears, the dialog closes.
+    var showAddMember by rememberSaveable { mutableStateOf(false) }
+    var showEditGroup by rememberSaveable { mutableStateOf(false) }
+    var showNoMembers by rememberSaveable { mutableStateOf(false) }
+    var showDeleteGroup by rememberSaveable { mutableStateOf(false) }
+    var fabMenuOpen by rememberSaveable { mutableStateOf(false) }
+    var deleteExpenseId by rememberSaveable { mutableStateOf<String?>(null) }
+    val deleteExpenseTarget = state.expenses.find { it.id == deleteExpenseId }
+    // Payment sheet: null = closed, "" = blank "Record a payment", "from_to" = pre-filled from that debt.
+    var paymentKey by rememberSaveable { mutableStateOf<String?>(null) }
+    // Expenses "Paid by" filter (member id); hoisted so Balances can jump to it.
+    var payerFilterId by rememberSaveable { mutableStateOf<String?>(null) }
+    val paymentDebt = state.simplifiedDebts.find { paymentKeyFor(it) == paymentKey }
+    var showOverflow by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.groupDeleted) { if (state.groupDeleted) onBack() }
 
     LaunchedEffect(state.exportUri) {
         state.exportUri?.let { uri ->
@@ -85,1457 +103,457 @@ fun GroupScreen(
             viewModel.clearExportState()
         }
     }
+    // C5: "Preparing PDF…" with a spinner while the report renders (cancelled → hidden when done).
+    LaunchedEffect(state.isExporting) {
+        if (state.isExporting) snackbar.showSnackbar(FairSnackbarVisuals("Preparing PDF… then the share sheet opens", loading = true))
+    }
 
-    Box(modifier = Modifier.fillMaxSize().background(Bg)) {
-        Column(modifier = Modifier.fillMaxSize()) {
+    // E3: after a payment is recorded, offer Undo for the row that just appeared in Settled.
+    var awaitingRecordedPayment by rememberSaveable { mutableStateOf(false) }
+    var knownSettlementIds by remember { mutableStateOf<Set<String>?>(null) }
+    LaunchedEffect(state.settlements, state.isLoading) {
+        if (state.isLoading) return@LaunchedEffect
+        val previous = knownSettlementIds
+        knownSettlementIds = state.settlements.map { it.id }.toSet()
+        if (!awaitingRecordedPayment || previous == null) return@LaunchedEffect
+        val recorded = state.settlements.firstOrNull { it.id !in previous } ?: return@LaunchedEffect
+        awaitingRecordedPayment = false
+        scope.launch {
+            val result = snackbar.showSnackbar(FairSnackbarVisuals("Payment recorded", actionLabel = "Undo", duration = SnackbarDuration.Long))
+            if (result == SnackbarResult.ActionPerformed) viewModel.deleteSettlement(recorded)
+        }
+    }
 
-            // ── App Bar ───────────────────────────────────────────────────────
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Surface1)
-                    .statusBarsPadding()
-                    .padding(horizontal = 18.dp)
-                    .padding(top = 16.dp, bottom = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                // Back button
-                SmallIconBtn(onClick = onBack) {
-                    Icon(Icons.Filled.ArrowBack, contentDescription = "Back", tint = Text2, modifier = Modifier.size(18.dp))
-                }
+    // Account-merged so debts between linked members don't count as pending.
+    val pendingAmt = state.accountBalances.sumOf { if (it.netBalance < -0.01) -it.netBalance else 0.0 }
+    // Settle-up parties that are linked accounts read as plural ("Rahul & Neha owe you").
+    val pluralIds = remember(state.accountBalances) {
+        state.accountBalances.filter { it.memberIds.size > 1 }.map { it.memberId }.toSet()
+    }
 
-                // Title
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    state.group?.let { g ->
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                            Text(g.emoji, fontSize = 18.sp)
-                            Text(
-                                g.name,
-                                style = MaterialTheme.typography.titleLarge,
-                                color = Text1,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        val desc = buildString {
-                            if (g.description.isNotBlank()) append(g.description)
-                            if (g.description.isNotBlank() && state.members.isNotEmpty()) append(" · ")
-                            if (state.members.isNotEmpty()) append("${state.members.size} members")
-                        }
-                        if (desc.isNotBlank()) {
-                            Text(
-                                desc.uppercase(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Text3,
-                                letterSpacing = 1.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-
-                // Add member shortcut
-                SmallIconBtn(onClick = { showAddMemberDialog = true }) {
-                    Icon(Icons.Filled.PersonAdd, contentDescription = "Add member", tint = Text2, modifier = Modifier.size(18.dp))
-                }
-
-                // More / export / edit
-                if (state.isExporting) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp), color = NeonGreen, strokeWidth = 2.dp)
-                } else {
-                    Box {
-                        SmallIconBtn(onClick = { showOverflow = true }) {
-                            Icon(Icons.Filled.MoreVert, contentDescription = "More", tint = Text2, modifier = Modifier.size(18.dp))
-                        }
-                        DropdownMenu(
-                            expanded = showOverflow,
-                            onDismissRequest = { showOverflow = false },
-                            modifier = Modifier.background(Surface2).border(1.dp, Border, RoundedCornerShape(8.dp))
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("Edit Group", style = MaterialTheme.typography.bodySmall, color = Text1) },
-                                onClick = { showOverflow = false; showEditGroupDialog = true },
-                                leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, tint = Text2, modifier = Modifier.size(14.dp)) }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Export PDF", style = MaterialTheme.typography.bodySmall, color = Text1) },
-                                onClick = { showOverflow = false; viewModel.exportPdf(context) },
-                                leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null, tint = Text2, modifier = Modifier.size(14.dp)) }
-                            )
-                            HorizontalDivider(
-                                modifier = Modifier.padding(vertical = 4.dp),
-                                color = Border
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Delete Group", style = MaterialTheme.typography.bodySmall, color = NeonRed) },
-                                onClick = { showOverflow = false; showDeleteGroupDialog = true },
-                                leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = NeonRed, modifier = Modifier.size(14.dp)) }
-                            )
-                        }
-                    }
-                }
+    // The small title appears once the large one has scrolled under the bar (or on other tabs).
+    val headerScrollPx = with(LocalDensity.current) { 56.dp.toPx() }
+    val collapsedFraction by remember {
+        derivedStateOf {
+            when {
+                pagerState.currentPage != 0 -> 1f
+                expensesList.firstVisibleItemIndex > 0 -> 1f
+                else -> (expensesList.firstVisibleItemScrollOffset / headerScrollPx).coerceIn(0f, 1f)
             }
+        }
+    }
+    val fabExpanded by remember { derivedStateOf { expensesList.firstVisibleItemIndex == 0 } }
+    val onExpenses = pagerState.currentPage == 0
+    LaunchedEffect(onExpenses) { if (!onExpenses) fabMenuOpen = false }
+    BackHandler(enabled = fabMenuOpen) { fabMenuOpen = false }
+    var navHeightPx by remember { mutableIntStateOf(0) }
 
-            // border under app bar
-            Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Border))
+    fun startExpense(action: () -> Unit) {
+        fabMenuOpen = false
+        if (state.members.isEmpty()) showNoMembers = true else action()
+    }
 
-            // ── Stats Strip ───────────────────────────────────────────────────
-            val pendingAmt = state.balances.sumOf { if (it.netBalance < -0.01) -it.netBalance else 0.0 }
-            // Settled % = value already settled / (value settled + value still pending)
-            val settledAmt  = state.settlements.sumOf { it.amount }
-            val totalOwed   = settledAmt + state.simplifiedDebts.sumOf { it.amount }
-            val settledPct  = if (totalOwed < 0.01) 0 else (settledAmt / totalOwed * 100).toInt()
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Surface2)
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly
-            ) {
-                StatCell("₹${"%.0f".format(state.totalExpense)}", "TOTAL SPENT")
-                Box(modifier = Modifier.width(1.dp).height(32.dp).background(Border))
-                StatCell("${state.expenses.size}", "EXPENSES")
-                Box(modifier = Modifier.width(1.dp).height(32.dp).background(Border))
-                StatCell(
-                    if (pendingAmt < 0.01) "Settled" else "₹${"%.0f".format(pendingAmt)}",
-                    "PENDING",
-                    if (pendingAmt < 0.01) NeonGreen else AmberAccent
+    Box(Modifier.fillMaxSize()) {
+        Scaffold(
+            containerColor = p.bg,
+            topBar = {
+                GroupTopBar(
+                    title = listOfNotNull(state.group?.emoji, state.group?.name).joinToString(" "),
+                    collapsedFraction = collapsedFraction,
+                    menuOpen = showOverflow,
+                    onMenu = { showOverflow = it },
+                    onBack = onBack,
+                    onAddMember = { showAddMember = true },
+                    onEdit = { showEditGroup = true },
+                    onExport = { viewModel.exportPdf(context) },
+                    onDelete = { showDeleteGroup = true },
+                    exporting = state.isExporting,
                 )
-                Box(modifier = Modifier.width(1.dp).height(32.dp).background(Border))
-                StatCell("$settledPct%", "SETTLED", NeonGreen)
-            }
-
-            Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Border))
-
-            // ── Tab Row ───────────────────────────────────────────────────────
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Surface1)
-                    .padding(horizontal = 4.dp)
-            ) {
-                tabs.forEachIndexed { i, title ->
-                    val active = pagerState.currentPage == i
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable { coroutineScope.launch { pagerState.animateScrollToPage(i) } }
-                            .padding(horizontal = 4.dp, vertical = 0.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            title.uppercase(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (active) Text1 else Text3,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                            letterSpacing = 0.8.sp,
-                            modifier = Modifier.padding(vertical = 14.dp)
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(2.dp)
-                                .background(if (active) NeonGreen else Color.Transparent)
-                        )
-                    }
+            },
+            bottomBar = {
+                GroupBottomNav(
+                    selected = pagerState.targetPage,
+                    onSelect = { i -> scope.launch { pagerState.animateScrollToPage(i) } },
+                    modifier = Modifier.onSizeChanged { navHeightPx = it.height }
+                )
+            },
+            snackbarHost = { FairSnackbarHost(snackbar) },
+            floatingActionButton = {
+                if (onExpenses && !fabMenuOpen && !state.isLoading) {
+                    FairExtendedFab("Add expense", Lucide.Plus, onClick = { fabMenuOpen = true }, expanded = fabExpanded)
                 }
             }
-            Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Border))
-
-            // HorizontalPager fills remaining space; swipe switches tabs
+        ) { padding ->
             if (state.isLoading) {
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = NeonGreen, strokeWidth = 2.dp)
-                }
-            } else {
-                HorizontalPager(
-                    state = pagerState,
-                    modifier = Modifier.weight(1f)
-                ) { page ->
-                    when (page) {
-                        0 -> ExpensesTab(
-                            expenses             = state.expenses,
-                            members              = state.members,
-                            splitCountByExpenseId = state.splitCountByExpenseId,
-                            onDelete             = { deleteExpenseTarget = it },
-                            onEdit               = { expense -> onEditExpense(expense.id) }
-                        )
-                        1 -> MembersTab(
-                            members             = state.members,
-                            balances            = state.balances,
-                            membersWithExpenses = state.membersWithExpenses,
-                            onAddMember         = { showAddMemberDialog = true },
-                            onDeleteMember      = { viewModel.deleteMember(it) }
-                        )
-                        2 -> BalancesTab(
-                            debts        = state.simplifiedDebts,
-                            expenses     = state.expenses,
-                            members      = state.members,
-                            balances     = state.balances,
-                            settlements  = state.settlements,
-                            onSettle     = { viewModel.recordSettlement(it) },
-                            onUndoSettle = { viewModel.deleteSettlement(it) }
-                        )
-                        3 -> ChartsTab(state.categorySpending, state.balances, state.expenses.size)
-                        else -> Box(Modifier.fillMaxSize())
-                    }
+                Box(Modifier.fillMaxSize().padding(padding))
+                return@Scaffold
+            }
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize().padding(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding())
+            ) { page ->
+                when (page) {
+                    0 -> ExpensesTab(
+                        listState               = expensesList,
+                        header                  = {
+                            GroupHeader(
+                                emoji = state.group?.emoji.orEmpty(),
+                                name = state.group?.name.orEmpty(),
+                                description = state.group?.description.orEmpty(),
+                                memberCount = state.members.size,
+                                totalSpent = state.totalExpense,
+                                expenseCount = state.expenses.size,
+                                pending = pendingAmt,
+                                currencySymbol = currencySymbol,
+                                alpha = 1f - collapsedFraction,
+                                // No name set: the balance card already shows the group's pending total.
+                                showStatus = state.myBalance != null || state.expenses.isEmpty(),
+                            )
+                        },
+                        expenses                = state.expenses,
+                        members                 = state.members,
+                        splitsByExpenseId       = state.splitsByExpenseId,
+                        expenseItemsByExpenseId = state.expenseItemsByExpenseId,
+                        itemSharesByItemId      = state.itemSharesByItemId,
+                        currencySymbol          = currencySymbol,
+                        meId                    = state.me?.id,
+                        myBalance               = state.myBalance,
+                        debts                   = state.simplifiedDebts,
+                        pluralIds               = pluralIds,
+                        pendingAmt              = pendingAmt,
+                        onSettle                = { paymentKey = paymentKeyFor(it) },
+                        onOpenBalances          = { scope.launch { pagerState.animateScrollToPage(2) } },
+                        onDelete                = { deleteExpenseId = it.id },
+                        onEdit                  = { onEditExpense(it.id) },
+                        payerFilterId           = payerFilterId,
+                        onPayerFilterChange     = { payerFilterId = it }
+                    )
+                    1 -> MembersTab(
+                        groupId             = groupId,
+                        meId                = state.me?.id,
+                        members             = state.members,
+                        accounts            = state.accounts,
+                        membersWithExpenses = state.membersWithExpenses,
+                        balances            = state.balances,
+                        accountBalances     = state.accountBalances,
+                        currencySymbol      = currencySymbol,
+                        onAddMember         = { showAddMember = true },
+                        onDeleteMember      = { viewModel.deleteMember(it) },
+                        onLinkMembers       = { name, ids -> viewModel.linkMembers(name, ids) },
+                        onRenameAccount     = { account, name -> viewModel.renameAccount(account, name) },
+                        onUnlinkAccount     = { viewModel.unlinkAccount(it) }
+                    )
+                    2 -> BalancesTab(
+                        debts             = state.simplifiedDebts,
+                        expenses          = state.expenses,
+                        members           = state.members,
+                        balances          = state.balances,
+                        accountBalances   = state.accountBalances,
+                        settlements       = state.settlements,
+                        splitsByExpenseId = state.splitsByExpenseId,
+                        currencySymbol    = currencySymbol,
+                        meIds             = state.myBalance?.memberIds?.toSet() ?: emptySet(),
+                        pluralIds         = pluralIds,
+                        onOpenPayment     = { paymentKey = it },
+                        onUndoSettle      = { viewModel.deleteSettlement(it) },
+                        onShowPaidBy      = { memberId ->
+                            payerFilterId = memberId
+                            scope.launch {
+                                pagerState.animateScrollToPage(0)
+                                // Header (0) and balance card (1) scroll away: the filter row and results lead.
+                                if (state.expenses.isNotEmpty()) expensesList.animateScrollToItem(2)
+                            }
+                        }
+                    )
+                    3 -> ChartsTab(state.categorySpending, state.balances, state.expenses.size, currencySymbol)
+                    else -> Box(Modifier.fillMaxSize())
                 }
             }
         }
 
-        // ── FAB — only on Expenses tab ────────────────────────────────────────
-        if (pagerState.currentPage == 0) {
+        // ── C3: FAB menu over a scrim (covers the bottom nav too) ─────────────────────────────
+        val scrimAlpha by animateFloatAsState(if (fabMenuOpen) 1f else 0f, tween(Motion.SHEET_MS, easing = Motion.decelerate), label = "scrim")
+        if (scrimAlpha > 0f) {
             Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(end = 22.dp, bottom = 28.dp)
-                    .size(52.dp)
-                    .background(Text1, RoundedCornerShape(16.dp))
-                    .clickable(onClick = onAddExpense),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Filled.Add, contentDescription = "Add expense", tint = Bg, modifier = Modifier.size(22.dp))
+                Modifier
+                    .fillMaxSize()
+                    .alpha(scrimAlpha)
+                    .background(p.scrim)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClickLabel = "Close add menu",
+                        role = Role.Button
+                    ) { fabMenuOpen = false }
+            )
+        }
+        val navHeight = with(LocalDensity.current) { navHeightPx.toDp() }
+        AnimatedVisibility(
+            visible = fabMenuOpen,
+            enter = fadeIn(tween(Motion.SHEET_MS)) + slideInVertically(tween(Motion.SHEET_MS, easing = Motion.decelerate)) { it / 4 },
+            exit = fadeOut(tween(Motion.QUICK_MS)) + slideOutVertically(tween(Motion.QUICK_MS)) { it / 4 },
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = navHeight + 16.dp)
+        ) {
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                FabMenuAction("Scan bill", Lucide.ScanLine) { startExpense(onScanBill) }
+                FabMenuAction("Add manually", Lucide.Pencil) { startExpense(onAddExpense) }
+                Surface(
+                    onClick = { fabMenuOpen = false },
+                    shape = CircleShape,
+                    color = p.action,
+                    contentColor = p.onAction,
+                    modifier = Modifier.size(56.dp).semantics { contentDescription = "Close add menu" }
+                ) {
+                    Box(contentAlignment = Alignment.Center) { Icon(Lucide.X, contentDescription = null) }
+                }
             }
         }
     }
 
-    // ── Dialogs ───────────────────────────────────────────────────────────────
-    if (showAddMemberDialog) {
-        AddMemberDialog(
-            existingMembers = state.members,
-            onDismiss = { showAddMemberDialog = false },
-            onAdd = { name, email ->
-                viewModel.addMember(name, email, nameToAvatarColor(name))
-                // dialog stays open — user taps Done when finished
-            }
+    // ── Sheets & dialogs ────────────────────────────────────────────────────────────────────────
+    if (showAddMember) {
+        AddMembersSheet(
+            onDismiss = { showAddMember = false },
+            // Stays open after each add — the user taps Done when finished.
+            onAdd = { name, email -> viewModel.addMember(name, email, nameToAvatarColor(name)) }
         )
     }
 
-    if (showEditGroupDialog) {
+    if (showNoMembers) {
+        ConfirmDialog(
+            title = "Add a member first",
+            body = "Expenses need at least one member to split between.",
+            icon = Lucide.UserPlus,
+            confirmText = "Add member",
+            onConfirm = { showNoMembers = false; showAddMember = true },
+            onDismiss = { showNoMembers = false }
+        )
+    }
+
+    if (showEditGroup) {
         state.group?.let { group ->
-            EditGroupDialog(
+            EditGroupSheet(
                 initialName = group.name,
                 initialDescription = group.description,
                 initialEmoji = group.emoji,
-                onDismiss = { showEditGroupDialog = false },
+                onDismiss = { showEditGroup = false },
                 onSave = { name, description, emoji ->
                     viewModel.editGroup(name, description, emoji)
-                    showEditGroupDialog = false
+                    showEditGroup = false
                 }
             )
         }
     }
 
+    if (paymentKey != null && (paymentKey == "" || paymentDebt != null) && state.accountBalances.size >= 2) {
+        PaymentSheet(
+            parties        = state.accountBalances,
+            meIds          = state.myBalance?.memberIds?.toSet() ?: emptySet(),
+            suggested      = paymentDebt,
+            currencySymbol = currencySymbol,
+            onDismiss      = { paymentKey = null },
+            onRecord       = { from, to, amount, date ->
+                awaitingRecordedPayment = true
+                viewModel.recordPayment(from.memberId, from.memberName, to.memberId, to.memberName, amount, date)
+                paymentKey = null
+            }
+        )
+    }
+
     deleteExpenseTarget?.let { expense ->
-        AlertDialog(
-            onDismissRequest = { deleteExpenseTarget = null },
-            containerColor = Surface2,
-            titleContentColor = Text1,
-            textContentColor = Text2,
-            title = { Text("Delete expense?") },
-            text = { Text("\"${expense.description}\" (${formatCurrency(expense.amount)}) will be permanently deleted.") },
-            confirmButton = {
-                TextButton(onClick = { viewModel.deleteExpense(expense); deleteExpenseTarget = null }) {
-                    Text("Delete", color = NeonRed)
-                }
-            },
-            dismissButton = { TextButton(onClick = { deleteExpenseTarget = null }) { Text("Cancel", color = Text2) } }
+        DestructiveDialog(
+            title = "Delete expense?",
+            text = "\"${expense.description}\" (${formatMoney(expense.amount, currencySymbol)}) will be permanently deleted.",
+            confirm = "Delete",
+            onConfirm = { viewModel.deleteExpense(expense); deleteExpenseId = null },
+            onDismiss = { deleteExpenseId = null }
         )
     }
 
     state.exportError?.let { error ->
-        AlertDialog(
-            onDismissRequest = { viewModel.clearExportState() },
-            containerColor = Surface2,
-            titleContentColor = Text1,
-            textContentColor = Text2,
-            title = { Text("Export failed") },
-            text = { Text(error) },
-            confirmButton = { TextButton(onClick = { viewModel.clearExportState() }) { Text("OK", color = NeonGreen) } }
+        ConfirmDialog(
+            title = "Export failed",
+            body = error,
+            icon = Lucide.TriangleAlert,
+            iconTone = DialogTone.Destructive,
+            confirmText = "OK",
+            dismissText = null,
+            onConfirm = { viewModel.clearExportState() },
+            onDismiss = { viewModel.clearExportState() }
         )
     }
 
-    if (showDeleteGroupDialog) {
-        val groupName = state.group?.name ?: "this group"
-        AlertDialog(
-            onDismissRequest = { showDeleteGroupDialog = false },
-            containerColor = Surface2,
-            titleContentColor = Text1,
-            textContentColor = Text2,
-            title = { Text("Delete $groupName?") },
-            text = { Text("All expenses, members, and settlements will be permanently deleted. This cannot be undone.") },
-            confirmButton = {
-                TextButton(onClick = { showDeleteGroupDialog = false; viewModel.deleteGroup() }) {
-                    Text("Delete", color = NeonRed, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDeleteGroupDialog = false }) { Text("Cancel", color = Text2) }
-            }
+    if (showDeleteGroup) {
+        DestructiveDialog(
+            title = "Delete ${state.group?.name ?: "this group"}?",
+            text = "All expenses, members, and settlements will be permanently deleted. This cannot be undone.",
+            confirm = "Delete group",
+            onConfirm = { showDeleteGroup = false; viewModel.deleteGroup() },
+            onDismiss = { showDeleteGroup = false }
         )
     }
 }
 
-// ── Stats strip cell ──────────────────────────────────────────────────────────
+// ── Top bar ────────────────────────────────────────────────────────────────────────────────────
 
+/**
+ * 56 dp bar: back, the small title (18/700, fades in as the large one scrolls away), add member
+ * and the group menu (C5). A 1 dp `line` appears under it once collapsed.
+ */
 @Composable
-private fun StatCell(value: String, label: String, valueColor: Color = Text1) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(value, style = MaterialTheme.typography.titleSmall, color = valueColor, fontWeight = FontWeight.Bold)
-        Text(label, style = MaterialTheme.typography.labelSmall, color = Text3, letterSpacing = 0.8.sp)
-    }
-}
-
-// ── Expenses Tab ──────────────────────────────────────────────────────────────
-
-@Composable
-private fun ExpensesTab(
-    expenses: List<Expense>,
-    members: List<Member>,
-    splitCountByExpenseId: Map<String, Int>,
-    onDelete: (Expense) -> Unit,
-    onEdit: (Expense) -> Unit
-) {
-    val memberMap = remember(members) { members.associateBy { it.id } }
-    val fmt = remember { SimpleDateFormat("dd MMM", Locale.getDefault()) }
-    val dayFmt = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
-
-    if (expenses.isEmpty()) {
-        EmptyTab("No expenses yet", "Tap + to add your first expense", "🧾")
-        return
-    }
-
-    val grouped = remember(expenses) {
-        expenses.sortedByDescending { it.date }.groupBy { dayFmt.format(Date(it.date)) }
-    }
-
-    LazyColumn(
-        contentPadding = PaddingValues(12.dp),
-        verticalArrangement = Arrangement.spacedBy(0.dp),
-        modifier = Modifier.fillMaxSize()
-    ) {
-        grouped.forEach { (day, dayExpenses) ->
-            item(key = "header_$day") {
-                Text(
-                    day.uppercase(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Text3,
-                    letterSpacing = 1.2.sp,
-                    modifier = Modifier.padding(horizontal = 2.dp, vertical = 10.dp)
-                )
-            }
-            items(dayExpenses, key = { it.id }) { expense ->
-                ExpenseItem(
-                    expense = expense,
-                    payerName = memberMap[expense.paidById]?.name ?: "Unknown",
-                    memberCount = splitCountByExpenseId[expense.id] ?: members.size,
-                    onDelete = onDelete,
-                    onEdit = onEdit,
-                    fmt = fmt
-                )
-                Spacer(Modifier.height(8.dp))
-            }
-        }
-        item { Spacer(Modifier.height(100.dp)) }
-    }
-}
-
-@Composable
-private fun ExpenseItem(
-    expense: Expense,
-    payerName: String,
-    memberCount: Int,
-    onDelete: (Expense) -> Unit,
-    onEdit: (Expense) -> Unit,
-    fmt: SimpleDateFormat
-) {
-    var expanded by remember { mutableStateOf(false) }
-    val catColor = expense.category.color()
-    val shareAmt = if (memberCount > 0) expense.amount / memberCount else 0.0
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Surface2, RoundedCornerShape(12.dp))
-            .border(1.dp, Border, RoundedCornerShape(12.dp))
-            .padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        // Category icon
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .background(catColor.copy(alpha = 0.12f), RoundedCornerShape(10.dp)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(expense.category.icon(), contentDescription = null, tint = catColor, modifier = Modifier.size(18.dp))
-        }
-
-        // Info
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                expense.description,
-                style = MaterialTheme.typography.titleSmall,
-                color = Text1,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                "Paid by $payerName · ${expense.category.displayName()}",
-                style = MaterialTheme.typography.bodySmall,
-                color = Text3
-            )
-        }
-
-        // Amount + menu
-        Column(horizontalAlignment = Alignment.End) {
-            Text(
-                formatCurrency(expense.amount),
-                style = MaterialTheme.typography.titleSmall,
-                color = Text1,
-                fontWeight = FontWeight.Bold
-            )
-            if (memberCount > 1) {
-                Text(
-                    "${formatCurrency(shareAmt)}/person",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Text3
-                )
-            }
-        }
-
-        Box {
-            Icon(
-                Icons.Filled.MoreVert,
-                contentDescription = null,
-                tint = Text3,
-                modifier = Modifier.size(16.dp).clickable { expanded = true }
-            )
-            DropdownMenu(
-                expanded = expanded,
-                onDismissRequest = { expanded = false },
-                modifier = Modifier.background(Surface2).border(1.dp, Border, RoundedCornerShape(8.dp))
-            ) {
-                DropdownMenuItem(
-                    text = { Text("Edit", color = Text1, style = MaterialTheme.typography.bodySmall) },
-                    onClick = { expanded = false; onEdit(expense) },
-                    leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, tint = Text2, modifier = Modifier.size(14.dp)) }
-                )
-                DropdownMenuItem(
-                    text = { Text("Delete", color = NeonRed, style = MaterialTheme.typography.bodySmall) },
-                    onClick = { expanded = false; onDelete(expense) },
-                    leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = NeonRed, modifier = Modifier.size(14.dp)) }
-                )
-            }
-        }
-    }
-}
-
-// ── Members Tab ───────────────────────────────────────────────────────────────
-
-@Composable
-private fun MembersTab(
-    members: List<Member>,
-    balances: List<MemberBalance>,
-    membersWithExpenses: Set<String>,
-    onAddMember: () -> Unit,
-    onDeleteMember: (Member) -> Unit
-) {
-    val balanceMap = remember(balances) { balances.associateBy { it.memberId } }
-    var deletePending by remember { mutableStateOf<Member?>(null) }
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        // Add Member CTA — pinned at the top of the tab
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp)
-                .background(Surface3, RoundedCornerShape(10.dp))
-                .border(1.dp, BorderHi, RoundedCornerShape(10.dp))
-                .clickable(onClick = onAddMember)
-                .padding(12.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Filled.PersonAdd, contentDescription = null, tint = NeonGreen, modifier = Modifier.size(16.dp))
-                Text("Add Member", style = MaterialTheme.typography.labelLarge, color = NeonGreen, fontWeight = FontWeight.SemiBold)
-            }
-        }
-
-        if (members.isEmpty()) {
-            EmptyTab(
-                title    = "No members yet",
-                subtitle = "Tap \"Add Member\" above to add people",
-                emoji    = "👥",
-                modifier = Modifier.weight(1f)
-            )
-        } else {
-            LazyColumn(
-                contentPadding = PaddingValues(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                items(members, key = { it.id }) { member ->
-                    MemberItem(
-                        member          = member,
-                        balance         = balanceMap[member.id]?.netBalance ?: 0.0,
-                        hasExpenses     = member.id in membersWithExpenses,
-                        onDeleteRequest = { deletePending = member }
-                    )
-                }
-                item { Spacer(Modifier.height(40.dp)) }
-            }
-        }
-    }
-
-    // Confirm before removing
-    deletePending?.let { member ->
-        AlertDialog(
-            onDismissRequest = { deletePending = null },
-            containerColor   = Surface2,
-            titleContentColor = Text1,
-            textContentColor  = Text2,
-            title = { Text("Remove member?") },
-            text  = { Text("Remove \"${member.name}\" from this group? Their expenses will remain.") },
-            confirmButton = {
-                TextButton(onClick = { onDeleteMember(member); deletePending = null }) {
-                    Text("Remove", color = NeonRed, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { deletePending = null }) { Text("Cancel", color = Text2) }
-            }
-        )
-    }
-}
-
-@Composable
-private fun MemberItem(member: Member, balance: Double, hasExpenses: Boolean, onDeleteRequest: () -> Unit) {
-    val initials = member.name.split(" ").take(2).joinToString("") { it.firstOrNull()?.uppercase() ?: "" }
-    val balColor = when {
-        balance > 0.01  -> NeonGreen
-        balance < -0.01 -> NeonRed
-        else            -> Text3
-    }
-    val balText = when {
-        balance > 0.01  -> "+${formatCurrency(balance)}"
-        balance < -0.01 -> formatCurrency(balance)
-        else            -> "Settled"
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Surface2, RoundedCornerShape(12.dp))
-            .border(1.dp, Border, RoundedCornerShape(12.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        // Avatar circle
-        Box(
-            modifier = Modifier.size(36.dp).background(Color(member.avatarColor), CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(initials, style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.Bold)
-        }
-
-        // Name + email
-        Column(modifier = Modifier.weight(1f)) {
-            Text(member.name, style = MaterialTheme.typography.titleSmall, color = Text1, fontWeight = FontWeight.SemiBold)
-            if (member.email.isNotBlank()) {
-                Text(member.email, style = MaterialTheme.typography.bodySmall, color = Text3)
-            }
-        }
-
-        // Balance badge
-        Text(balText, style = MaterialTheme.typography.labelMedium, color = balColor, fontWeight = FontWeight.Bold)
-
-        // Remove button — locked if member is on any expense/split
-        if (hasExpenses) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .background(Surface3, RoundedCornerShape(8.dp))
-                    .border(1.dp, Border, RoundedCornerShape(8.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Filled.Lock, contentDescription = "Has expenses — cannot remove", tint = Text3, modifier = Modifier.size(14.dp))
-            }
-        } else {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .background(NeonRedDim, RoundedCornerShape(8.dp))
-                    .border(1.dp, NeonRed.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
-                    .clickable(onClick = onDeleteRequest),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Filled.PersonRemove, contentDescription = "Remove member", tint = NeonRed, modifier = Modifier.size(14.dp))
-            }
-        }
-    }
-}
-
-// ── Net balance row ───────────────────────────────────────────────────────────
-
-@Composable
-private fun MemberTotalSpendItem(
-    member: Member,
-    totalPaid: Double,
-    effectiveCost: Double,
-    netBalance: Double
-) {
-    val isOwed = netBalance > 0.01
-    val owes   = netBalance < -0.01
-
-    // e.g. "Paid ₹1,000 − gets back ₹300" or "Paid ₹200 + owes ₹500"
-    val formula = when {
-        isOwed -> "Paid ${formatCurrency(totalPaid)} − gets back ${formatCurrency(netBalance)}"
-        owes   -> "Paid ${formatCurrency(totalPaid)} + owes ${formatCurrency(-netBalance)}"
-        else   -> "Paid ${formatCurrency(totalPaid)}"
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Surface2, RoundedCornerShape(12.dp))
-            .border(1.dp, Border, RoundedCornerShape(12.dp))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        // Avatar
-        val initials = member.name.split(" ").take(2)
-            .joinToString("") { it.firstOrNull()?.uppercase() ?: "" }
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .background(Color(member.avatarColor), androidx.compose.foundation.shape.CircleShape)
-                .border(1.dp, Border, androidx.compose.foundation.shape.CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                initials,
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White,
-                fontWeight = FontWeight.Bold
-            )
-        }
-
-        // Name + formula breakdown
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                member.name,
-                style = MaterialTheme.typography.bodySmall,
-                color = Text1,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                formula,
-                style = MaterialTheme.typography.labelSmall,
-                color = Text3
-            )
-        }
-
-        // Effective cost — how much this trip actually cost them
-        Text(
-            formatCurrency(effectiveCost),
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-            color = AmberAccent
-        )
-    }
-}
-
-@Composable
-private fun MemberNetBalanceItem(bal: MemberBalance) {
-    val isOwed  = bal.netBalance > 0.01
-    val owes    = bal.netBalance < -0.01
-    val settled = !isOwed && !owes
-
-    val chipBg    = when { isOwed -> NeonGreenDim; owes -> NeonRedDim; else -> Surface3 }
-    val chipBdr   = when { isOwed -> NeonGreen.copy(alpha = 0.30f); owes -> NeonRed.copy(alpha = 0.30f); else -> Border }
-    val amtColor  = when { isOwed -> NeonGreen; owes -> NeonRed; else -> Text3 }
-    val amtText   = when {
-        isOwed  -> "+${formatCurrency(bal.netBalance)}"
-        owes    -> formatCurrency(bal.netBalance)
-        else    -> "Settled"
-    }
-    val labelText = when { isOwed -> "gets back"; owes -> "owes"; else -> "all clear" }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Surface2, RoundedCornerShape(12.dp))
-            .border(1.dp, Border, RoundedCornerShape(12.dp))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        // Avatar
-        val initials = bal.memberName.split(" ").take(2).joinToString("") { it.firstOrNull()?.uppercase() ?: "" }
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .background(chipBg, androidx.compose.foundation.shape.CircleShape)
-                .border(1.dp, chipBdr, androidx.compose.foundation.shape.CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(initials, style = MaterialTheme.typography.labelSmall, color = amtColor, fontWeight = FontWeight.Bold)
-        }
-
-        // Name
-        Text(
-            bal.memberName,
-            style = MaterialTheme.typography.bodySmall,
-            color = Text1,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.weight(1f)
-        )
-
-        // Label chip
-        Box(
-            modifier = Modifier
-                .background(chipBg, RoundedCornerShape(6.dp))
-                .border(1.dp, chipBdr, RoundedCornerShape(6.dp))
-                .padding(horizontal = 8.dp, vertical = 3.dp)
-        ) {
-            Text(labelText, style = MaterialTheme.typography.labelSmall, color = amtColor)
-        }
-
-        // Amount
-        Text(
-            amtText,
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-            color = amtColor
-        )
-    }
-}
-
-// ── Balances Tab ──────────────────────────────────────────────────────────────
-
-@Composable
-private fun BalancesTab(
-    debts: List<DebtTransaction>,
-    expenses: List<Expense>,
-    members: List<Member>,
-    balances: List<MemberBalance>,
-    settlements: List<Settlement>,
-    onSettle: (DebtTransaction) -> Unit,
-    onUndoSettle: (Settlement) -> Unit
-) {
-    var settleTarget by remember { mutableStateOf<DebtTransaction?>(null) }
-    // Per-member total paid, sorted highest → lowest.
-    val (memberSpend, totalSpent, maxSpend) = remember(expenses, members) {
-        val spend = members
-            .map { m -> m to expenses.filter { it.paidById == m.id }.sumOf { it.amount } }
-            .sortedByDescending { it.second }
-        val total = expenses.sumOf { it.amount }
-        val max   = spend.maxOfOrNull { it.second }?.coerceAtLeast(1.0) ?: 1.0
-        Triple(spend, total, max)
-    }
-    // Per-member effective cost = paid − netBalance  (= their actual share of expenses)
-    // Formula: if they overpaid → paid − gets_back; if they underpaid → paid + owes
-    val memberTotalSpend = remember(memberSpend, balances) {
-        val netMap = balances.associate { it.memberId to it.netBalance }
-        memberSpend.map { (member, paid) ->
-            val net          = netMap[member.id] ?: 0.0
-            val effectiveCost = paid - net
-            Triple(member, paid, effectiveCost)
-        }.sortedByDescending { it.third }
-    }
-
-    LazyColumn(
-        contentPadding = PaddingValues(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.fillMaxSize()
-    ) {
-        // ── TOTAL SPEND PER MEMBER ───────────────────────────────────────────
-        if (memberTotalSpend.isNotEmpty() && totalSpent > 0.01) {
-            item(key = "total_spend_header") {
-                Text(
-                    "TOTAL SPEND",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Text3,
-                    letterSpacing = 1.2.sp,
-                    modifier = Modifier.padding(horizontal = 2.dp, vertical = 4.dp)
-                )
-                Spacer(Modifier.height(6.dp))
-            }
-            items(memberTotalSpend, key = { "ts_${it.first.id}" }) { (member, paid, effectiveCost) ->
-                val net = balances.find { it.memberId == member.id }?.netBalance ?: 0.0
-                MemberTotalSpendItem(member = member, totalPaid = paid, effectiveCost = effectiveCost, netBalance = net)
-            }
-            item(key = "total_spend_divider") {
-                Spacer(Modifier.height(16.dp))
-                Box(Modifier.fillMaxWidth().height(1.dp).background(Border))
-                Spacer(Modifier.height(16.dp))
-            }
-        }
-
-        // ── WHO PAID WHAT ─────────────────────────────────────────────────────
-        if (memberSpend.isNotEmpty() && totalSpent > 0.01) {
-            item(key = "spend_header") {
-                Text(
-                    "WHO PAID WHAT",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Text3,
-                    letterSpacing = 1.2.sp,
-                    modifier = Modifier.padding(horizontal = 2.dp, vertical = 4.dp)
-                )
-                Spacer(Modifier.height(6.dp))
-            }
-            items(memberSpend, key = { "spend_${it.first.id}" }) { (member, spent) ->
-                MemberSpendItem(
-                    member   = member,
-                    spent    = spent,
-                    total    = totalSpent,
-                    maxSpend = maxSpend
-                )
-            }
-            item(key = "spend_divider") {
-                Spacer(Modifier.height(16.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(Border)
-                )
-                Spacer(Modifier.height(16.dp))
-            }
-        }
-
-        // ── SETTLE UP ─────────────────────────────────────────────────────────
-        item(key = "settle_header") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 2.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "SETTLE UP",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Text3,
-                    letterSpacing = 1.2.sp
-                )
-                if (debts.isNotEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .background(Surface3, RoundedCornerShape(4.dp))
-                            .border(1.dp, Border, RoundedCornerShape(4.dp))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            "${debts.size} txns",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Text3
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.height(6.dp))
-        }
-
-        if (debts.isEmpty()) {
-            item(key = "settled") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text("✅", fontSize = 28.sp)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "All settled up!",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = Text1,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        "No outstanding debts",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Text3
-                    )
-                }
-            }
-        } else {
-            items(debts, key = { "${it.fromId}_${it.toId}" }) { debt ->
-                DebtItem(debt = debt, onSettle = { settleTarget = debt })
-            }
-        }
-
-        // ── SETTLED (history) ─────────────────────────────────────────────────
-        if (settlements.isNotEmpty()) {
-            item(key = "settled_header") {
-                Spacer(Modifier.height(16.dp))
-                Box(Modifier.fillMaxWidth().height(1.dp).background(Border))
-                Spacer(Modifier.height(16.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "SETTLED",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Text3,
-                        letterSpacing = 1.2.sp
-                    )
-                    Box(
-                        modifier = Modifier
-                            .background(NeonGreenDim, RoundedCornerShape(4.dp))
-                            .border(1.dp, NeonGreen.copy(alpha = 0.25f), RoundedCornerShape(4.dp))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Text("${settlements.size}", style = MaterialTheme.typography.labelSmall, color = NeonGreen)
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-            }
-            items(settlements, key = { it.id }) { settlement ->
-                SettledItem(settlement = settlement, onUndo = { onUndoSettle(settlement) })
-            }
-        }
-
-        item { Spacer(Modifier.height(100.dp)) }
-    }
-
-    // ── Confirmation dialog ────────────────────────────────────────────────────
-    settleTarget?.let { debt ->
-        AlertDialog(
-            onDismissRequest = { settleTarget = null },
-            containerColor   = Surface2,
-            titleContentColor = Text1,
-            textContentColor  = Text2,
-            title = { Text("Mark as settled?") },
-            text = {
-                Text(
-                    "${debt.fromName} paid ${debt.toName} ${formatCurrency(debt.amount)}.\n" +
-                    "This will record the payment and clear the debt."
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { onSettle(debt); settleTarget = null }) {
-                    Text("Confirm", color = NeonGreen, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { settleTarget = null }) { Text("Cancel", color = Text2) }
-            }
-        )
-    }
-}
-
-@Composable
-private fun MemberSpendItem(
-    member: Member,
-    spent: Double,
-    total: Double,
-    maxSpend: Double
-) {
-    val initials = member.name
-        .split(" ")
-        .take(2)
-        .joinToString("") { it.firstOrNull()?.uppercase() ?: "" }
-    val fraction = (spent / maxSpend).coerceIn(0.0, 1.0).toFloat()
-    val pct = if (total > 0) spent / total * 100 else 0.0
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Surface2, RoundedCornerShape(12.dp))
-            .border(1.dp, Border, RoundedCornerShape(12.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        // Avatar
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .background(Color(member.avatarColor), CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                initials,
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White,
-                fontWeight = FontWeight.Bold
-            )
-        }
-
-        // Name + bar
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    member.name,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Text1,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    formatCurrency(spent),
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = if (spent > 0.01) NeonGreen else Text3
-                )
-            }
-            // Proportional spend bar
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(4.dp)
-                    .background(Surface3, RoundedCornerShape(2.dp))
-            ) {
-                if (fraction > 0f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(fraction)
-                            .fillMaxHeight()
-                            .background(NeonGreen.copy(alpha = 0.65f), RoundedCornerShape(2.dp))
-                    )
-                }
-            }
-        }
-
-        // Percentage
-        Text(
-            "${"%.0f".format(pct)}%",
-            style = MaterialTheme.typography.labelSmall,
-            color = Text3,
-            modifier = Modifier.width(30.dp),
-            textAlign = TextAlign.End
-        )
-    }
-}
-
-@Composable
-private fun DebtItem(debt: DebtTransaction, onSettle: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Surface2, RoundedCornerShape(12.dp))
-            .border(1.dp, Border, RoundedCornerShape(12.dp))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        // From avatar
-        Box(
-            modifier = Modifier
-                .size(28.dp)
-                .background(NeonRedDim, CircleShape)
-                .border(1.dp, NeonRed.copy(alpha = 0.3f), CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                debt.fromName.firstOrNull()?.uppercase() ?: "?",
-                style = MaterialTheme.typography.labelSmall,
-                color = NeonRed,
-                fontWeight = FontWeight.Bold
-            )
-        }
-
-        // Description
-        Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(debt.fromName, style = MaterialTheme.typography.bodySmall, color = NeonRed, fontWeight = FontWeight.SemiBold)
-                Text(" owes ", style = MaterialTheme.typography.bodySmall, color = Text3)
-                Text(debt.toName, style = MaterialTheme.typography.bodySmall, color = NeonGreen, fontWeight = FontWeight.SemiBold)
-            }
-            Text(
-                formatCurrency(debt.amount),
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                color = NeonRed
-            )
-        }
-
-        // Mark settled button
-        Box(
-            modifier = Modifier
-                .background(NeonGreenDim, RoundedCornerShape(8.dp))
-                .border(1.dp, NeonGreen.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
-                .clickable(onClick = onSettle)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Icon(
-                    Icons.Filled.CheckCircle,
-                    contentDescription = "Mark settled",
-                    tint = NeonGreen,
-                    modifier = Modifier.size(13.dp)
-                )
-                Text(
-                    "Settle",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = NeonGreen
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SettledItem(settlement: Settlement, onUndo: () -> Unit) {
-    val fmt = remember { java.text.SimpleDateFormat("dd MMM", java.util.Locale.getDefault()) }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Surface2, RoundedCornerShape(12.dp))
-            .border(1.dp, Border, RoundedCornerShape(12.dp))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        // Tick icon
-        Box(
-            modifier = Modifier
-                .size(28.dp)
-                .background(NeonGreenDim, CircleShape)
-                .border(1.dp, NeonGreen.copy(alpha = 0.3f), CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                Icons.Filled.Check,
-                contentDescription = null,
-                tint = NeonGreen,
-                modifier = Modifier.size(14.dp)
-            )
-        }
-
-        // Description
-        Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    settlement.fromName,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Text1,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(" paid ", style = MaterialTheme.typography.bodySmall, color = Text3)
-                Text(
-                    settlement.toName,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Text1,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-            Text(
-                "${formatCurrency(settlement.amount)} · ${fmt.format(java.util.Date(settlement.date))}",
-                style = MaterialTheme.typography.labelSmall,
-                color = Text3
-            )
-        }
-
-        // Undo button
-        Box(
-            modifier = Modifier
-                .background(Surface3, RoundedCornerShape(6.dp))
-                .border(1.dp, Border, RoundedCornerShape(6.dp))
-                .clickable(onClick = onUndo)
-                .padding(horizontal = 8.dp, vertical = 4.dp)
-        ) {
-            Text("Undo", style = MaterialTheme.typography.labelSmall, color = Text2)
-        }
-    }
-}
-
-// ── Charts Tab ────────────────────────────────────────────────────────────────
-
-@Composable
-private fun ChartsTab(
-    categorySpending: Map<Category, Double>,
-    balances: List<MemberBalance>,
-    expenseCount: Int
-) {
-    // No expenses — show an informative placeholder
-    if (categorySpending.isEmpty()) {
-        EmptyTab(
-            title    = "No chart data yet",
-            subtitle  = if (expenseCount == 0)
-                            "You have 0 expenses. Tap + to add one."
-                        else
-                            "$expenseCount expense(s) found but category data is still loading.",
-            emoji    = "📊"
-        )
-        return
-    }
-
-    // Use Column + verticalScroll (not LazyColumn) — avoids any unbounded-height
-    // Canvas measurement issues that LazyColumn can cause for chart items.
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        // Category breakdown chart
-        ChartCard("SPENDING BY CATEGORY") {
-            val entries = categorySpending.entries.sortedByDescending { it.value }
-                .map { (cat, amt) -> ChartEntry(cat.displayName(), amt.toFloat(), cat.color()) }
-            CategoryChart(entries = entries, modifier = Modifier.fillMaxWidth())
-        }
-
-        // Member balance bar chart — only when balances are non-trivial
-        if (balances.any { kotlin.math.abs(it.netBalance) > 0.01 }) {
-            ChartCard("MEMBER BALANCES") {
-                val entries = balances
-                    .filter { kotlin.math.abs(it.netBalance) > 0.01 }
-                    .sortedByDescending { kotlin.math.abs(it.netBalance) }
-                    .map { b ->
-                        ChartEntry(
-                            b.memberName.split(" ").first(),
-                            kotlin.math.abs(b.netBalance).toFloat(),
-                            if (b.netBalance >= 0) NeonGreen else NeonRed
-                        )
-                    }
-                HorizontalBarChart(entries = entries, modifier = Modifier.fillMaxWidth())
-            }
-        }
-
-        Spacer(Modifier.height(100.dp))
-    }
-}
-
-@Composable
-private fun ChartCard(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Surface2, RoundedCornerShape(14.dp))
-            .border(1.dp, Border, RoundedCornerShape(14.dp))
-            .padding(16.dp)
-    ) {
-        Text(title, style = MaterialTheme.typography.labelSmall, color = Text3, letterSpacing = 1.2.sp)
-        Spacer(Modifier.height(14.dp))
-        content()
-    }
-}
-
-// ── Shared helpers ────────────────────────────────────────────────────────────
-
-@Composable
-private fun EmptyTab(
+private fun GroupTopBar(
     title: String,
-    subtitle: String,
-    emoji: String,
-    modifier: Modifier = Modifier.fillMaxSize()
+    collapsedFraction: Float,
+    menuOpen: Boolean,
+    onMenu: (Boolean) -> Unit,
+    onBack: () -> Unit,
+    onAddMember: () -> Unit,
+    onEdit: () -> Unit,
+    onExport: () -> Unit,
+    onDelete: () -> Unit,
+    exporting: Boolean,
 ) {
-    Box(
-        modifier = modifier.fillMaxWidth(),
-        contentAlignment = Alignment.Center
+    val p = MaterialTheme.palette
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(p.bg)
+            .drawBehind {
+                if (collapsedFraction >= 1f) drawLine(p.line, Offset(0f, size.height), Offset(size.width, size.height), 1.dp.toPx())
+            }
+            .statusBarsPadding()
+            .heightIn(min = 56.dp)
+            .padding(4.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(emoji, fontSize = 36.sp)
-            Spacer(Modifier.height(12.dp))
-            Text(title, style = MaterialTheme.typography.titleSmall, color = Text1, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(4.dp))
+        IconButton(onClick = onBack) { Icon(Lucide.ArrowLeft, contentDescription = "Back", tint = p.ink) }
+        Text(
+            title,
+            style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp),
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).graphicsLayer { alpha = collapsedFraction }
+        )
+        IconButton(onClick = onAddMember) { Icon(Lucide.UserPlus, contentDescription = "Add member", tint = p.ink) }
+        Box {
+            IconButton(
+                onClick = { onMenu(true) },
+                enabled = !exporting,
+                modifier = Modifier.clip(CircleShape).background(if (menuOpen) p.field else androidx.compose.ui.graphics.Color.Transparent)
+            ) { Icon(Lucide.EllipsisVertical, contentDescription = "Group options", tint = p.ink) }
+            FairDropdownMenu(expanded = menuOpen, onDismissRequest = { onMenu(false) }) {
+                FairMenuItem("Edit group", Lucide.Pencil, { onMenu(false); onEdit() })
+                FairMenuItem("Export PDF", Lucide.FileText, { onMenu(false); onExport() })
+                FairDivider(Modifier.padding(vertical = 4.dp))
+                FairMenuItem("Delete group", Lucide.Trash, { onMenu(false); onDelete() }, destructive = true)
+            }
+        }
+    }
+}
+
+// ── Header (scrolls with the Expenses list) ─────────────────────────────────────────────────────
+
+/**
+ * "🏖️ Goa Trip" (28/800), "5 members · Beach week with the gang" (count first, never truncated),
+ * then Total spent · Expenses · Pending tiles (Pending amber; "Settled / Status" green when clear).
+ * [showStatus] false (no name set) drops the Pending / Settled tile — the balance card says it.
+ */
+@Composable
+private fun GroupHeader(
+    emoji: String,
+    name: String,
+    description: String,
+    memberCount: Int,
+    totalSpent: Double,
+    expenseCount: Int,
+    pending: Double,
+    currencySymbol: String,
+    alpha: Float,
+    showStatus: Boolean = true,
+) {
+    val p = MaterialTheme.palette
+    val m = MaterialTheme.money
+    Column(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(start = 4.dp, end = 4.dp, bottom = 14.dp).graphicsLayer { this.alpha = alpha.coerceAtLeast(0.15f) }) {
             Text(
-                subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = Text3,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 32.dp)
+                listOf(emoji, name).filter { it.isNotBlank() }.joinToString(" "),
+                style = MaterialTheme.typography.displaySmall,
+                modifier = Modifier.semantics { heading() }
             )
+            Text(
+                listOf("$memberCount ${if (memberCount == 1) "member" else "members"}", description)
+                    .filter { it.isNotBlank() }.joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall, color = p.ink2,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+        }
+        val settled = pending < 0.01
+        val large = LocalDensity.current.fontScale >= 1.3f
+        val total: @Composable (Modifier) -> Unit = { mod -> HeaderTile(formatMoney(totalSpent, currencySymbol), "Total spent", mod) }
+        val count: @Composable (Modifier) -> Unit = { mod -> HeaderTile("$expenseCount", if (expenseCount == 1) "Expense" else "Expenses", mod) }
+        val pend: @Composable (Modifier) -> Unit = { mod ->
+            if (settled) HeaderTile("Settled", "Status", mod, tone = m.owed, bg = m.owedContainer)
+            else HeaderTile(formatMoney(pending, currencySymbol), "Pending", mod, tone = m.pending, bg = m.pendingContainer)
+        }
+        if (!showStatus) {
+            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                total(Modifier.weight(1.3f).fillMaxHeight())
+                count(Modifier.weight(1f).fillMaxHeight())
+            }
+        } else if (large) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    total(Modifier.weight(1f).fillMaxHeight()); count(Modifier.weight(1f).fillMaxHeight())
+                }
+                pend(Modifier.fillMaxWidth())
+            }
+        } else {
+            // 1.3fr · 0.7fr · 1.3fr, as in the design (the count needs less room than the amounts).
+            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                total(Modifier.weight(1.3f).fillMaxHeight())
+                count(Modifier.weight(if (expenseCount >= 100) 1f else 0.7f).fillMaxHeight())
+                pend(Modifier.weight(1.3f).fillMaxHeight())
+            }
         }
     }
 }
 
 @Composable
-private fun SmallIconBtn(onClick: () -> Unit, content: @Composable () -> Unit) {
-    Box(
-        modifier = Modifier
-            .size(38.dp)
-            .background(Surface3, RoundedCornerShape(10.dp))
-            .border(1.dp, Border, RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) { content() }
+private fun HeaderTile(
+    value: String,
+    label: String,
+    modifier: Modifier,
+    tone: androidx.compose.ui.graphics.Color? = null,
+    bg: androidx.compose.ui.graphics.Color? = null,
+) {
+    val p = MaterialTheme.palette
+    val shape = RoundedCornerShape(14.dp)
+    Column(
+        modifier
+            .clip(shape)
+            .background(bg ?: p.card)
+            .then(if (bg == null) Modifier.border(1.dp, p.line, shape) else Modifier)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .semantics(mergeDescendants = true) {}
+    ) {
+        Text(value, style = NumBody, color = tone ?: p.ink, maxLines = 1, softWrap = false)
+        Text(label, style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp), color = tone ?: p.ink2)
+    }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun AddMemberDialog(
-    existingMembers: List<Member>,
-    onDismiss: () -> Unit,
-    onAdd: (String, String) -> Unit
-) {
-    var name by remember { mutableStateOf("") }
-    var email by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = Surface2,
-        titleContentColor = Text1,
-        textContentColor = Text2,
-        title = { Text("Add Members") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                // Input fields
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Name *", color = Text3) },
-                    singleLine = true,
-                    colors = darkFieldColors(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = email,
-                    onValueChange = { email = it },
-                    label = { Text("Email (optional)", color = Text3) },
-                    singleLine = true,
-                    colors = darkFieldColors(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Button(
-                    onClick = {
-                        if (name.isNotBlank()) {
-                            onAdd(name.trim(), email.trim())
-                            name = ""
-                            email = ""
-                        }
-                    },
-                    enabled = name.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = NeonGreen, contentColor = Bg),
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("Add Member", fontWeight = FontWeight.Bold) }
+// ── FAB menu action ────────────────────────────────────────────────────────────────────────────
 
-                // Already-added members list
-                if (existingMembers.isNotEmpty()) {
-                    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Border))
-                    Text(
-                        "${existingMembers.size} member${if (existingMembers.size == 1) "" else "s"} added",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Text3,
-                        letterSpacing = 0.8.sp
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        existingMembers.forEach { member ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(30.dp)
-                                        .background(
-                                            Color(member.avatarColor.toInt()),
-                                            CircleShape
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        member.name.take(1).uppercase(),
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 12.sp
-                                    )
-                                }
-                                Column {
-                                    Text(member.name, color = Text1, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
-                                    if (member.email.isNotBlank()) {
-                                        Text(member.email, color = Text3, style = MaterialTheme.typography.labelSmall)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {},
-        dismissButton = {
-            Button(
-                onClick = onDismiss,
-                colors = ButtonDefaults.buttonColors(containerColor = Surface3, contentColor = Text1)
-            ) { Text("Done", fontWeight = FontWeight.Bold) }
+/** 56 dp `card` pill: icon + 15/600 label; the whole pill is one tap target. */
+@Composable
+private fun FabMenuAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
+    val p = MaterialTheme.palette
+    Surface(onClick = onClick, shape = ShapeFull, color = p.card, contentColor = p.ink) {
+        Row(
+            Modifier.heightIn(min = 56.dp).padding(start = 18.dp, end = 22.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp))
+            Text(label, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
         }
-    )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun EditGroupDialog(
-    initialName: String,
-    initialDescription: String,
-    initialEmoji: String,
-    onDismiss: () -> Unit,
-    onSave: (name: String, description: String, emoji: String) -> Unit
-) {
-    var name        by remember { mutableStateOf(initialName) }
-    var description by remember { mutableStateOf(initialDescription) }
-    var emoji       by remember { mutableStateOf(initialEmoji) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = Surface2,
-        titleContentColor = Text1,
-        textContentColor = Text2,
-        title = { Text("Edit Group") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                // Emoji row
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedTextField(
-                        value = emoji,
-                        onValueChange = { if (it.length <= 2) emoji = it },
-                        label = { Text("Emoji", color = Text3) },
-                        singleLine = true,
-                        colors = darkFieldColors(),
-                        modifier = Modifier.width(80.dp)
-                    )
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        label = { Text("Group name *", color = Text3) },
-                        singleLine = true,
-                        colors = darkFieldColors(),
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                OutlinedTextField(
-                    value = description,
-                    onValueChange = { description = it },
-                    label = { Text("Description (optional)", color = Text3) },
-                    singleLine = true,
-                    colors = darkFieldColors(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { if (name.isNotBlank()) onSave(name, description, emoji) },
-                enabled = name.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = NeonGreen, contentColor = Bg)
-            ) { Text("Save", fontWeight = FontWeight.Bold) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Text2) } }
-    )
+    }
 }

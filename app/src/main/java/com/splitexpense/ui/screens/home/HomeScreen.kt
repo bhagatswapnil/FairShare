@@ -1,207 +1,200 @@
 package com.splitexpense.ui.screens.home
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.splitexpense.data.db.entity.Group
 import com.splitexpense.data.db.entity.Member
+import com.splitexpense.data.model.findMe
+import com.splitexpense.data.model.formatMoney
+import com.splitexpense.data.model.formatMoneyCompact
+import com.splitexpense.data.model.toCents
+import com.splitexpense.ui.components.*
+import com.splitexpense.ui.screens.settings.YourNameSheet
+import com.splitexpense.ui.screens.settings.memberNameSuggestions
 import com.splitexpense.ui.theme.*
-import java.util.Locale
+import kotlin.math.abs
 
-val groupEmojis = listOf("💰","✈️","🏠","🍕","🎉","🛒","🏖️","🎸","🍺","🏋️","🎬","🚗")
+/** Group badges offered when creating a group (A5), 6 × 2. */
+val groupEmojis = listOf("🏖️", "🏠", "🍕", "🎸", "✈️", "🎉", "🛒", "🍻", "⚽", "🎓", "💼", "🚗")
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     onGroupClick: (String) -> Unit,
+    onOpenSettings: () -> Unit,
     viewModel: HomeViewModel = viewModel(factory = HomeViewModel.Factory)
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    var searchQuery by remember { mutableStateOf("") }
-    var showCreateDialog by remember { mutableStateOf(false) }
 
-    val filtered = state.groups.filter {
-        it.name.contains(searchQuery, ignoreCase = true) ||
-        it.description.contains(searchQuery, ignoreCase = true)
+    var searching by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var showCreateSheet by rememberSaveable { mutableStateOf(false) }
+    var showNameSheet by rememberSaveable { mutableStateOf(false) }
+
+    fun closeSearch() { searching = false; searchQuery = "" }
+    BackHandler(enabled = searching) { closeSearch() }
+
+    // Search matches group name, description or any member's name.
+    val query = searchQuery.trim()
+    val filtered = if (!searching || query.isEmpty()) state.groups else state.groups.filter { g ->
+        g.name.contains(query, ignoreCase = true) ||
+            g.description.contains(query, ignoreCase = true) ||
+            state.groupMembers[g.id].orEmpty().any { it.name.contains(query, ignoreCase = true) }
     }
+    val listState = rememberLazyListState()
+    // The extended FAB shrinks to a circle once the list is scrolled.
+    val fabExpanded by remember { derivedStateOf { listState.firstVisibleItemIndex == 0 } }
+    // Personal views need the user's name to match a member somewhere (A2); otherwise A4.
+    val personal = state.groupMyBalances.isNotEmpty()
+    val p = MaterialTheme.palette
 
-    Box(modifier = Modifier.fillMaxSize().background(Bg)) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            // ── App Bar ───────────────────────────────────────────────────────
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Surface1)
-                    .border(width = 1.dp, color = Border, shape = RoundedCornerShape(0.dp))
-                    .statusBarsPadding()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp)
-                        .padding(top = 18.dp, bottom = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(
-                            "FairShare",
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = Text1,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            "TRACK & SETTLE SHARED COSTS",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Text3,
-                            letterSpacing = 1.sp
-                        )
-                    }
-                    IconBtn(onClick = { showCreateDialog = true }) {
-                        Icon(Icons.Filled.Add, contentDescription = "New group", tint = Text2, modifier = Modifier.size(20.dp))
-                    }
-                }
-
-                // Search bar
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp)
-                        .padding(bottom = 14.dp)
-                        .background(Surface3, RoundedCornerShape(10.dp))
-                        .border(1.dp, Border, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 14.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Filled.Search, contentDescription = null, tint = Text3, modifier = Modifier.size(14.dp))
-                    Spacer(Modifier.width(8.dp))
-                    BasicSearchField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        modifier = Modifier.weight(1f)
+    Scaffold(
+        containerColor = p.bg,
+        topBar = {
+            if (searching) {
+                SearchBar(query = searchQuery, onQueryChange = { searchQuery = it }, onClose = ::closeSearch)
+            } else {
+                HomeAppBar(onSearch = { searching = true }, onSettings = onOpenSettings)
+            }
+        },
+        floatingActionButton = {
+            if (!searching) {
+                FairExtendedFab("New group", Lucide.Plus, onClick = { showCreateSheet = true }, expanded = fabExpanded)
+            }
+        }
+    ) { padding ->
+        // The splash already waited for the database, so the first emission is a frame away:
+        // show the empty page rather than flashing a spinner.
+        if (state.isLoading) return@Scaffold
+        LazyColumn(
+            state = listState,
+            contentPadding = PaddingValues(
+                start = Space.page, end = Space.page,
+                top = padding.calculateTopPadding() + 4.dp,
+                bottom = padding.calculateBottomPadding() + Space.fabClearance
+            ),
+            verticalArrangement = Arrangement.spacedBy(Space.cardGap),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            if (!searching && state.groups.isNotEmpty()) {
+                item(key = "summary") {
+                    // Currency is app-wide, so summing across groups is safe.
+                    SummaryCard(
+                        groupCount = state.groups.size,
+                        totalSpent = state.groupTotals.values.sum(),
+                        totalPending = state.groupPendingAmounts.values.sum(),
+                        symbol = state.currencySymbol,
+                        myNet = state.myNetTotal.takeIf { personal },
+                        owedToYou = state.myOwedTotal,
+                        youOwe = state.myOweTotal,
                     )
-                    if (searchQuery.isNotEmpty()) {
-                        Spacer(Modifier.width(4.dp))
-                        Icon(
-                            Icons.Filled.Close,
-                            contentDescription = "Clear",
-                            tint = Text3,
-                            modifier = Modifier.size(14.dp).clickable { searchQuery = "" }
+                }
+                if (state.myName.isBlank()) {
+                    item(key = "name-prompt") {
+                        NameBanner(
+                            suggestions = memberNameSuggestions(state.groupMembers),
+                            onPick = { viewModel.setMyName(it) },
+                            onTypeName = { showNameSheet = true }
                         )
                     }
                 }
             }
 
-            if (state.isLoading) {
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = NeonGreen, strokeWidth = 2.dp)
+            when {
+                state.groups.isEmpty() -> item(key = "empty") {
+                    FairEmptyState(
+                        icon = Lucide.Users,
+                        title = "No groups yet",
+                        body = "Create a group for a trip, your flat or a dinner out, then add the people you split with.",
+                        action = { PillButton("New group", { showCreateSheet = true }, icon = Lucide.Plus, size = PillSize.Medium) }
+                    )
                 }
-            } else {
-                LazyColumn(
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(0.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    // ── Summary Banner ────────────────────────────────────────
-                    item {
-                        SummaryBanner(
-                            groupCount   = state.groups.size,
-                            totalExpense = state.groupTotals.values.sum(),
-                            totalPending = state.groupPendingAmounts.values.sum()
-                        )
-                        Spacer(Modifier.height(18.dp))
-                    }
-
-                    if (filtered.isEmpty()) {
-                        item { EmptyState(hasGroups = state.groups.isEmpty()) }
-                    } else {
-                        // ── Section Header ────────────────────────────────────
-                        item {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 0.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    "ACTIVE GROUPS",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Text3,
-                                    letterSpacing = 1.2.sp
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .background(Surface3, RoundedCornerShape(4.dp))
-                                        .border(1.dp, Border, RoundedCornerShape(4.dp))
-                                        .padding(horizontal = 7.dp, vertical = 2.dp)
-                                ) {
-                                    Text(
-                                        "${filtered.size} groups",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Text3
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(10.dp))
-                        }
-
-                        items(filtered, key = { it.id }) { group ->
-                            val total   = state.groupTotals[group.id] ?: 0.0
-                            val pending = state.groupPendingAmounts[group.id] ?: 0.0
-                            val settled = state.groupSettledAmounts[group.id] ?: 0.0
-                            GroupCard(
-                                group   = group,
-                                total   = total,
-                                pending = pending,
-                                settled = settled,
-                                members = state.groupMembers[group.id] ?: emptyList(),
-                                onClick = { onGroupClick(group.id) }
+                searching && query.isNotEmpty() && filtered.isEmpty() -> item(key = "no-match") {
+                    FairEmptyState(
+                        icon = Lucide.Search,
+                        title = "No matches",
+                        body = "Nothing matches “$query”. Try a group or member name.",
+                        action = { PillButton("Clear search", { searchQuery = "" }, style = PillStyle.Outlined, size = PillSize.Medium) }
+                    )
+                }
+                else -> {
+                    item(key = "header") {
+                        if (searching) {
+                            Text(
+                                "${filtered.size} of ${state.groups.size} ${if (state.groups.size == 1) "group" else "groups"}",
+                                style = MaterialTheme.typography.bodySmall, color = p.ink2,
+                                modifier = Modifier.padding(start = 4.dp, top = 8.dp, bottom = 0.dp)
                             )
-                            Spacer(Modifier.height(10.dp))
+                        } else {
+                            SectionHeader(
+                                "Active groups",
+                                trailing = "${filtered.size} ${if (filtered.size == 1) "group" else "groups"}",
+                                modifier = Modifier.padding(top = 0.dp)
+                            )
                         }
-
-                        // ── Create new hint ───────────────────────────────────
-                        item {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(1.dp, Border, RoundedCornerShape(14.dp))
-                                    .clickable { showCreateDialog = true }
-                                    .padding(16.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text("+", style = MaterialTheme.typography.titleMedium, color = Text3)
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        "CREATE NEW GROUP",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Text3,
-                                        letterSpacing = 0.6.sp
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(100.dp))
+                    }
+                    items(filtered, key = { it.id }) { group ->
+                        val members = state.groupMembers[group.id].orEmpty()
+                        GroupCard(
+                            group = group,
+                            total = state.groupTotals[group.id] ?: 0.0,
+                            pending = state.groupPendingAmounts[group.id] ?: 0.0,
+                            settled = state.groupSettledAmounts[group.id] ?: 0.0,
+                            members = members,
+                            meId = findMe(members, state.myName)?.id,
+                            myBalance = state.groupMyBalances[group.id],
+                            personal = personal,
+                            symbol = state.currencySymbol,
+                            highlight = if (searching) query else "",
+                            // A3: search results drop the avatar row unless a member's name is what matched.
+                            showMembers = !searching || query.isEmpty() ||
+                                (!group.name.contains(query, true) && !group.description.contains(query, true)),
+                            onClick = { onGroupClick(group.id) }
+                        )
+                    }
+                    if (searching && query.isNotEmpty()) {
+                        item(key = "search-hint") {
+                            Text(
+                                "Matches group names, descriptions and members.",
+                                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp), color = p.ink2,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
+                            )
                         }
                     }
                 }
@@ -209,79 +202,213 @@ fun HomeScreen(
         }
     }
 
-    if (showCreateDialog) {
-        CreateGroupDialog(
-            onDismiss = { showCreateDialog = false },
+    if (showCreateSheet) {
+        CreateGroupSheet(
+            onDismiss = { showCreateSheet = false },
             onCreate = { name, desc, emoji ->
                 viewModel.createGroup(name, desc, emoji)
-                showCreateDialog = false
+                showCreateSheet = false
             }
         )
     }
-
+    if (showNameSheet) {
+        YourNameSheet(
+            currentName = state.myName,
+            groupMembers = state.groupMembers,
+            onSave = { viewModel.setMyName(it); showNameSheet = false },
+            onDismiss = { showNameSheet = false }
+        )
+    }
 }
 
+// ── App bar & search ───────────────────────────────────────────────────────────────────────────
+
+/** 64 dp: "Fair**Share**" wordmark (22/800, "Share" in accent), search and settings icon buttons. */
 @Composable
-private fun SummaryBanner(groupCount: Int, totalExpense: Double, totalPending: Double) {
+private fun HomeAppBar(onSearch: () -> Unit, onSettings: () -> Unit) {
+    val p = MaterialTheme.palette
     Row(
-        modifier = Modifier
+        Modifier
             .fillMaxWidth()
-            .background(Surface2, RoundedCornerShape(14.dp))
-            .border(1.dp, Border, RoundedCornerShape(14.dp))
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+            .statusBarsPadding()
+            .heightIn(min = 64.dp)
+            .padding(start = 20.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Groups count
-        Column {
-            Text(
-                "$groupCount",
-                style = MaterialTheme.typography.titleLarge,
-                color = Text1,
-                fontWeight = FontWeight.Bold
-            )
-            Text("GROUPS", style = MaterialTheme.typography.labelSmall, color = Text3, letterSpacing = 0.8.sp)
-        }
+        Text(
+            buildAnnotatedString {
+                append("Fair")
+                withStyle(SpanStyle(color = p.accent)) { append("Share") }
+            },
+            style = MaterialTheme.typography.headlineMedium,
+            color = p.ink,
+            modifier = Modifier.weight(1f).semantics { heading(); contentDescription = "FairShare" }
+        )
+        IconButton(onClick = onSearch) { Icon(Lucide.Search, contentDescription = "Search groups", tint = p.ink) }
+        IconButton(onClick = onSettings) { Icon(Lucide.Settings2, contentDescription = "Settings", tint = p.ink) }
+    }
+}
 
-        Box(modifier = Modifier.width(1.dp).height(40.dp).background(Border))
-
-        // Total spent
-        Column {
-            Text(
-                formatAmount(totalExpense),
-                style = MaterialTheme.typography.titleLarge,
-                color = Text1,
-                fontWeight = FontWeight.Bold
-            )
-            Text("TOTAL", style = MaterialTheme.typography.labelSmall, color = Text3, letterSpacing = 0.8.sp)
-        }
-
-        Box(modifier = Modifier.width(1.dp).height(40.dp).background(Border))
-
-        // Pending (amber)
-        Column {
-            Text(
-                formatAmount(totalPending),
-                style = MaterialTheme.typography.titleLarge,
-                color = AmberAccent,
-                fontWeight = FontWeight.Bold
-            )
-            Text("PENDING", style = MaterialTheme.typography.labelSmall, color = Text3, letterSpacing = 0.8.sp)
-        }
-
-        // Emoji icon button
-        Box(
-            modifier = Modifier
-                .size(46.dp)
-                .background(Surface3, RoundedCornerShape(12.dp))
-                .border(1.dp, Border, RoundedCornerShape(12.dp)),
-            contentAlignment = Alignment.Center
-        ) {
-            Text("💰", fontSize = 20.sp)
+/** A3: 56 dp `field` pill with back, the query (17 sp) and clear. Opens focused. */
+@Composable
+private fun SearchBar(query: String, onQueryChange: (String) -> Unit, onClose: () -> Unit) {
+    val p = MaterialTheme.palette
+    val focus = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .heightIn(min = 56.dp)
+            .clip(ShapeFull)
+            .background(p.field)
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        IconButton(onClick = onClose) { Icon(Lucide.ArrowLeft, contentDescription = "Close search", tint = p.ink) }
+        BasicTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp, color = p.ink),
+            cursorBrush = SolidColor(p.accent),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+            decorationBox = { inner ->
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) {
+                        Text("Search groups or members", style = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp),
+                            color = p.ink2, maxLines = 1)
+                    }
+                    inner()
+                }
+            },
+            modifier = Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = "Search groups or members" }
+        )
+        if (query.isNotEmpty()) {
+            IconButton(onClick = { onQueryChange("") }) { Icon(Lucide.X, contentDescription = "Clear search", tint = p.ink) }
+        } else {
+            Spacer(Modifier.width(48.dp))
         }
     }
 }
 
+// ── Summary ────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * A2: "You're owed / You owe" + the net (40/800, owed / owe colour) and Groups · Total · Pending
+ * tiles. A4 (no name matched): "Pending across groups" in amber and Groups · Total.
+ */
+@Composable
+private fun SummaryCard(
+    groupCount: Int,
+    totalSpent: Double,
+    totalPending: Double,
+    symbol: String,
+    myNet: Double?,
+    owedToYou: Double,
+    youOwe: Double,
+) {
+    val p = MaterialTheme.palette
+    val m = MaterialTheme.money
+    FairCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(20.dp)) {
+        if (myNet != null) {
+            val cents = myNet.toCents()
+            Text(
+                when { cents > 0 -> "You're owed"; cents < 0 -> "You owe"; else -> "You're all settled up" },
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium), color = p.ink2
+            )
+            Text(
+                formatMoney(abs(myNet), symbol),
+                style = MaterialTheme.typography.displayLarge,
+                color = when { cents > 0 -> m.owed; cents < 0 -> m.owe; else -> p.ink },
+                maxLines = 1
+            )
+            // When you're owed in one group and owe in another, the net hides both sides.
+            if (owedToYou > 0.005 && youOwe > 0.005) {
+                Text(
+                    "${formatMoney(owedToYou, symbol)} owed to you · ${formatMoney(youOwe, symbol)} you owe",
+                    style = MaterialTheme.typography.bodySmall, color = p.ink2,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+        } else {
+            Text("Pending across groups", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium), color = p.ink2)
+            Text(
+                formatMoneyCompact(totalPending, symbol),
+                style = MaterialTheme.typography.displayLarge,
+                color = if (totalPending >= 0.005) m.pending else p.ink,
+                maxLines = 1
+            )
+        }
+        Spacer(Modifier.height(16.dp))
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StatTile("$groupCount", if (groupCount == 1) "Group" else "Groups", Modifier.weight(1f).fillMaxHeight())
+            StatTile(formatMoneyCompact(totalSpent, symbol), "Total", Modifier.weight(1f).fillMaxHeight())
+            if (myNet != null) {
+                StatTile(formatMoneyCompact(totalPending, symbol), "Pending", Modifier.weight(1f).fillMaxHeight(),
+                    pending = totalPending >= 0.005)
+            }
+        }
+    }
+}
+
+/** A4: ink card "Which member are you?" with member-name chips; tapping one sets the name. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun NameBanner(suggestions: List<String>, onPick: (String) -> Unit, onTypeName: () -> Unit) {
+    val p = MaterialTheme.palette
+    Column(
+        Modifier.fillMaxWidth().clip(ShapeCard).background(p.action).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("Which member are you?", style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold),
+            color = p.onAction, modifier = Modifier.semantics { heading() })
+        Text(
+            "Pick your name to see what you owe and what you're owed in every group.",
+            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp), color = p.onAction.copy(alpha = 0.85f)
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            suggestions.forEach { name -> BannerChip(name) { onPick(name) } }
+            if (suggestions.isEmpty()) BannerChip("Type your name", onTypeName)
+        }
+    }
+}
+
+@Composable
+private fun BannerChip(text: String, onClick: () -> Unit) {
+    val p = MaterialTheme.palette
+    Box(
+        Modifier
+            .heightIn(min = MinTouchTarget)
+            .clip(ShapeFull)
+            .selectable(selected = false, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelMedium,
+            color = p.onAction,
+            modifier = Modifier
+                .clip(ShapeFull)
+                .background(p.onAction.copy(alpha = 0.14f))
+                .heightIn(min = 34.dp)
+                .padding(horizontal = 14.dp, vertical = 8.dp)
+        )
+    }
+}
+
+// ── Group card ─────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * A2 group card. Full layout while money is outstanding: badge, name, description and your amount
+ * ("you're owed" / "you owe"), then avatars + "N members · ₹X spent", then the settled bar, "%
+ * settled" and the amber pending chip. Compact one-row layout for groups with no expenses, groups
+ * that are all settled, and — without a matched name (A4) — every group.
+ */
 @Composable
 private fun GroupCard(
     group: Group,
@@ -289,359 +416,160 @@ private fun GroupCard(
     pending: Double,
     settled: Double,
     members: List<Member>,
-    onClick: () -> Unit
+    meId: String?,
+    myBalance: Double?,
+    personal: Boolean,
+    symbol: String,
+    highlight: String,
+    showMembers: Boolean,
+    onClick: () -> Unit,
 ) {
-
+    val p = MaterialTheme.palette
+    val m = MaterialTheme.money
     val hasExpenses = total > 0.01
-    // Settled % only meaningful once there have been expenses and some debt exists
-    val totalDebt   = settled + pending
-    val settledPct  = if (totalDebt > 0.01) (settled / totalDebt * 100).toInt() else if (hasExpenses) 100 else 0
-    // "All settled" means: group has expenses AND no remaining pending debt
-    val allSettled  = hasExpenses && pending < 0.01
-    val accentColor = when {
-        !hasExpenses -> Border        // neutral: brand-new empty group
-        allSettled   -> NeonGreen
-        else         -> AmberAccent
-    }
+    // Settled % is only meaningful once there have been expenses and some debt exists.
+    val totalDebt = settled + pending
+    val settledPct = if (totalDebt > 0.01) (settled / totalDebt * 100).toInt() else if (hasExpenses) 100 else 0
+    val allSettled = hasExpenses && pending < 0.01
+    val membersText = "${members.size} ${if (members.size == 1) "member" else "members"}"
+    val spentText = "${formatMoneyCompact(total, symbol)} spent"
 
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Surface2, RoundedCornerShape(16.dp))
-            .border(1.dp, Border, RoundedCornerShape(16.dp))
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-    ) {
-        // Left accent bar
-        Box(
-            modifier = Modifier
-                .width(3.dp)
-                .fillMaxHeight()
-                .background(accentColor)
-                .align(Alignment.CenterStart)
-        )
-
-        Column(modifier = Modifier.padding(start = 18.dp, end = 14.dp, top = 16.dp, bottom = 14.dp)) {
-
-            // ── Top row: emoji | name+desc | total SPENT ──────────────────────
-            Row(
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                // Emoji box
-                Box(
-                    modifier = Modifier
-                        .size(52.dp)
-                        .background(Surface3, RoundedCornerShape(12.dp))
-                        .border(1.dp, Border, RoundedCornerShape(12.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(group.emoji, fontSize = 24.sp)
+    val compact = !hasExpenses || allSettled || !personal
+    if (compact) {
+        FairCard(Modifier.fillMaxWidth(), onClick = onClick, onClickLabel = "Open ${group.name}") {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                EmojiTile(group.emoji)
+                Column(Modifier.weight(1f)) {
+                    Text(highlighted(group.name, highlight), style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val sub = buildList {
+                        add(membersText)
+                        add(if (hasExpenses) spentText else "No expenses yet")
+                        if (allSettled && myBalance != null) add("you're settled up")
+                    }.joinToString(" · ")
+                    Text(sub, style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp), color = p.ink2)
                 }
-
-                // Name + desc (fills remaining space)
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        group.name,
-                        style = MaterialTheme.typography.titleLarge,
-                        color = Text1,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (group.description.isNotBlank()) {
-                        Text(
-                            group.description,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Text3,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                // Total spent (top-right)
-                if (total > 0) {
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(
-                            formatAmount(total),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Text1,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            "SPENT",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Text3,
-                            letterSpacing = 0.6.sp
-                        )
-                    }
-                }
-            }
-
-            // ── Separator ──────────────────────────────────────────────────────
-            Spacer(Modifier.height(12.dp))
-            Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Border))
-            Spacer(Modifier.height(10.dp))
-
-            // ── Bottom row: member avatars | member count | pending chip ───────
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                // Overlapping member avatar circles (up to 4)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    val shown = members.take(4)
-                    Box(modifier = Modifier.height(26.dp).width((shown.size * 20 + 6).dp)) {
-                        shown.forEachIndexed { idx, member ->
-                            val initials = member.name.split(" ")
-                                .take(2).joinToString("") { it.firstOrNull()?.uppercase() ?: "" }
-                            Box(
-                                modifier = Modifier
-                                    .offset(x = (idx * 18).dp)
-                                    .size(26.dp)
-                                    .background(Color(member.avatarColor), CircleShape)
-                                    .border(1.5.dp, Surface2, CircleShape),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    initials,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        "${members.size} ${if (members.size == 1) "member" else "members"}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Text3
-                    )
-                }
-
-                // Pending chip — three states: no expenses / all settled / has pending
                 when {
-                    !hasExpenses -> Box(
-                        modifier = Modifier
-                            .background(Surface3, RoundedCornerShape(6.dp))
-                            .border(1.dp, Border, RoundedCornerShape(6.dp))
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            "No expenses",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Text3
-                        )
-                    }
-                    allSettled   -> Box(
-                        modifier = Modifier
-                            .background(NeonGreenDim, RoundedCornerShape(6.dp))
-                            .border(1.dp, NeonGreen.copy(alpha = 0.3f), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            "All settled ✓",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = NeonGreen
-                        )
-                    }
-                    else         -> Box(
-                        modifier = Modifier
-                            .background(AmberAccent.copy(alpha = 0.12f), RoundedCornerShape(6.dp))
-                            .border(1.dp, AmberAccent.copy(alpha = 0.3f), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            "${formatAmount(pending)} pending",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = AmberAccent
-                        )
-                    }
+                    !hasExpenses -> StatusPill("No expenses", PillTone.Neutral)
+                    allSettled -> StatusPill("All settled", PillTone.Owed, icon = Lucide.Check)
+                    else -> StatusPill("${formatMoneyCompact(pending, symbol)} pending", PillTone.Pending)
                 }
-            }
-
-            // ── Progress bar + settled% (only shown for groups that have expenses) ──
-            if (hasExpenses) {
-                Spacer(Modifier.height(10.dp))
-                val barFraction = (settledPct / 100f).coerceIn(0f, 1f)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(5.dp)
-                        .background(Surface3, RoundedCornerShape(3.dp))
-                ) {
-                    // Only draw the green fill when actually > 0 — no fake sliver
-                    if (barFraction > 0f) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(barFraction)
-                                .fillMaxHeight()
-                                .background(NeonGreen, RoundedCornerShape(3.dp))
-                        )
-                    }
-                }
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "$settledPct% settled",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Text3,
-                    modifier = Modifier.fillMaxWidth(),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.End
-                )
             }
         }
+        return
     }
-}
 
-/** Formats a monetary amount as ₹82k / ₹3.2k / ₹250. */
-private fun formatAmount(amount: Double): String = when {
-    amount >= 1_00_000 -> "₹${"%.1f".format(amount / 1_00_000)}L"
-    amount >= 1_000    -> "₹${"%.1f".format(amount / 1_000)}k"
-    else               -> "₹${"%.0f".format(amount)}"
-}
-
-@Composable
-private fun EmptyState(hasGroups: Boolean) {
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 64.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+    FairCard(
+        Modifier.fillMaxWidth(), onClick = onClick, onClickLabel = "Open ${group.name}",
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("💰", fontSize = 40.sp)
-        Spacer(Modifier.height(16.dp))
-        Text(
-            if (hasGroups) "No groups match" else "No groups yet",
-            style = MaterialTheme.typography.titleMedium,
-            color = Text1
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            EmojiTile(group.emoji)
+            Column(Modifier.weight(1f)) {
+                Text(highlighted(group.name, highlight), style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (group.description.isNotBlank()) {
+                    Text(highlighted(group.description, highlight), style = MaterialTheme.typography.bodySmall,
+                        color = p.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (myBalance != null) {
+                val cents = myBalance.toCents()
+                Column(horizontalAlignment = Alignment.End) {
+                    if (cents != 0L) {
+                        val tone = if (cents > 0) m.owed else m.owe
+                        Text(formatMoney(abs(myBalance), symbol), style = MaterialTheme.typography.titleMedium, color = tone, maxLines = 1)
+                        Text(if (cents > 0) "you're owed" else "you owe",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp), color = tone)
+                    } else {
+                        Text("you're settled up", style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp), color = p.ink2,
+                            textAlign = TextAlign.End)
+                    }
+                }
+            }
+        }
+        if (showMembers) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AvatarStack(members.map { it.name to (it.id == meId) })
+                Text("$membersText · $spentText", style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                    color = p.ink2, modifier = Modifier.weight(1f))
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            FairProgressBar(settledPct / 100f, Modifier.weight(1f).semantics { contentDescription = "$settledPct% settled" })
+            Text("$settledPct% settled", style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp), color = p.ink2)
+            StatusPill("${formatMoneyCompact(pending, symbol)} pending", PillTone.Pending)
+        }
+    }
+}
+
+/** The group's own (user-chosen) emoji badge on a 44 dp `field` tile. */
+@Composable
+private fun EmojiTile(emoji: String, size: androidx.compose.ui.unit.Dp = 44.dp) {
+    Box(
+        Modifier.size(size).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.palette.actionContainer),
+        contentAlignment = Alignment.Center
+    ) { Text(emoji, fontSize = 22.sp) }
+}
+
+// ── A5 Create group ────────────────────────────────────────────────────────────────────────────
+
+@Composable
+private fun CreateGroupSheet(onDismiss: () -> Unit, onCreate: (String, String, String) -> Unit) {
+    var name by rememberSaveable { mutableStateOf("") }
+    var desc by rememberSaveable { mutableStateOf("") }
+    var selectedEmoji by rememberSaveable { mutableStateOf(groupEmojis.first()) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+
+    FairBottomSheet(
+        onDismissRequest = onDismiss,
+        title = "Create group",
+        actions = {
+            SheetActions(
+                confirmText = "Create group",
+                onConfirm = { if (name.isNotBlank()) onCreate(name.trim(), desc.trim(), selectedEmoji) },
+                onCancel = onDismiss,
+                confirmEnabled = name.isNotBlank(),
+            )
+        }
+    ) {
+        FieldCaption("Icon")
+        EmojiGrid(selected = selectedEmoji, onSelect = { selectedEmoji = it })
+        FairTextField(
+            value = name, onValueChange = { name = it }, label = "Group name *",
+            modifier = Modifier.focusRequester(focus),
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
         )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            if (hasGroups) "Try a different search" else "Tap + to create your first group",
-            style = MaterialTheme.typography.bodySmall,
-            color = Text3
+        FairTextField(
+            value = desc, onValueChange = { desc = it }, label = "Description",
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
         )
     }
 }
 
-@Composable
-private fun CreateGroupDialog(onDismiss: () -> Unit, onCreate: (String, String, String) -> Unit) {
-    var name by remember { mutableStateOf("") }
-    var desc by remember { mutableStateOf("") }
-    var selectedEmoji by remember { mutableStateOf("💰") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = Surface2,
-        titleContentColor = Text1,
-        textContentColor = Text2,
-        title = { Text("Create Group") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Group Name *", color = Text3) },
-                    singleLine = true,
-                    colors = darkFieldColors(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = desc,
-                    onValueChange = { desc = it },
-                    label = { Text("Description", color = Text3) },
-                    singleLine = true,
-                    colors = darkFieldColors(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text("Pick an emoji", style = MaterialTheme.typography.labelMedium, color = Text3)
-                EmojiGrid(selected = selectedEmoji, onSelect = { selectedEmoji = it })
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { if (name.isNotBlank()) onCreate(name.trim(), desc.trim(), selectedEmoji) },
-                enabled = name.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = NeonGreen, contentColor = Bg)
-            ) { Text("Create", fontWeight = FontWeight.Bold) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = Text2) }
-        }
-    )
-}
-
+/** 6 × 2 emoji tiles, 52 dp tall, 14 dp corners; selected = `card` background with a 2 dp ink ring. */
 @Composable
 private fun EmojiGrid(selected: String, onSelect: (String) -> Unit) {
-    groupEmojis.chunked(6).forEach { row ->
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            row.forEach { emoji ->
-                val isSelected = emoji == selected
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .background(
-                            if (isSelected) NeonGreenDim else Surface3,
-                            RoundedCornerShape(8.dp)
-                        )
-                        .border(
-                            1.dp,
-                            if (isSelected) NeonGreen else Border,
-                            RoundedCornerShape(8.dp)
-                        )
-                        .clickable { onSelect(emoji) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(emoji, fontSize = 18.sp)
+    val p = MaterialTheme.palette
+    val shape = RoundedCornerShape(14.dp)
+    Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        groupEmojis.chunked(6).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { emoji ->
+                    val isSelected = emoji == selected
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .heightIn(min = 52.dp)
+                            .clip(shape)
+                            .background(if (isSelected) p.card else p.field)
+                            .then(if (isSelected) Modifier.border(2.dp, p.action, shape) else Modifier)
+                            .selectable(selected = isSelected, role = Role.RadioButton) { onSelect(emoji) },
+                        contentAlignment = Alignment.Center
+                    ) { Text(emoji, fontSize = 24.sp) }
                 }
             }
         }
-        Spacer(Modifier.height(6.dp))
     }
 }
-
-// ── Small helpers ──────────────────────────────────────────────────────────────
-
-@Composable
-private fun IconBtn(onClick: () -> Unit, content: @Composable () -> Unit) {
-    Box(
-        modifier = Modifier
-            .size(40.dp)
-            .background(Surface3, RoundedCornerShape(10.dp))
-            .border(1.dp, Border, RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) { content() }
-}
-
-@Composable
-private fun BasicSearchField(value: String, onValueChange: (String) -> Unit, modifier: Modifier = Modifier) {
-    androidx.compose.foundation.text.BasicTextField(
-        value = value,
-        onValueChange = onValueChange,
-        singleLine = true,
-        textStyle = MaterialTheme.typography.bodySmall.copy(color = Text2),
-        decorationBox = { inner ->
-            if (value.isEmpty()) {
-                Text("search groups…", style = MaterialTheme.typography.bodySmall, color = Text3)
-            }
-            inner()
-        },
-        modifier = modifier
-    )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun darkFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor     = NeonGreen,
-    unfocusedBorderColor   = Border,
-    focusedLabelColor      = NeonGreen,
-    unfocusedLabelColor    = Text3,
-    cursorColor            = NeonGreen,
-    focusedTextColor       = Text1,
-    unfocusedTextColor     = Text1,
-    focusedContainerColor  = Surface3,
-    unfocusedContainerColor = Surface3,
-)

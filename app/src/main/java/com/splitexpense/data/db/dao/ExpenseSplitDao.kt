@@ -7,9 +7,6 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface ExpenseSplitDao {
     @Query("SELECT * FROM expense_splits WHERE expenseId = :expenseId")
-    fun getSplitsForExpense(expenseId: String): Flow<List<ExpenseSplit>>
-
-    @Query("SELECT * FROM expense_splits WHERE expenseId = :expenseId")
     suspend fun getSplitsForExpenseOnce(expenseId: String): List<ExpenseSplit>
 
     @Query("""
@@ -29,6 +26,10 @@ interface ExpenseSplitDao {
     /** All splits across every group — used by the home screen for pending calculation. */
     @Query("SELECT * FROM expense_splits")
     fun getAllSplits(): Flow<List<ExpenseSplit>>
+
+    /** One-shot read of every split — used by [com.splitexpense.util.BackupManager]. */
+    @Query("SELECT * FROM expense_splits")
+    suspend fun getAllSplitsOnce(): List<ExpenseSplit>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSplits(splits: List<ExpenseSplit>)
